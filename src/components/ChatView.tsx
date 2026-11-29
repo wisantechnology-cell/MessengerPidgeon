@@ -110,7 +110,8 @@ import { GroupMembersModal } from './GroupMembersModal';
 import { AvatarCaptureModal } from './AvatarCaptureModal';
 import { ChatThemeModal } from './ChatThemeModal';
 import { DigitalAvatarStudioModal } from './DigitalAvatarStudioModal';
-import { AiStickerFactoryModal } from './AiStickerFactoryModal';
+import { AiStickerFactoryModal, StickerFactoryTab } from './AiStickerFactoryModal';
+import { AudioStickerBubble } from './AudioStickerBubble';
 import { AnimatedAvatarMessageCard } from './AnimatedAvatarMessageCard';
 import { CapsuleMessageCard } from './CapsuleMessageCard';
 import { EmotionalAmbienceOverlay } from './EmotionalAmbienceOverlay';
@@ -118,6 +119,7 @@ import { ChatMediaGalleryModal } from './ChatMediaGalleryModal';
 import { GroupGamesModal } from './GroupGamesModal';
 import { EMOTIONAL_MODES, playThemeSoundEffect } from '../utils/chatThemes';
 import { applyAutoCorrect } from '../utils/autocorrectUtils';
+import { audioStickerPlayer } from '../utils/audioStickerPlayer';
 import { realtimeClient } from '../services/realtimeClient';
 
 interface ChatViewProps {
@@ -260,6 +262,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showChatThemeModal, setShowChatThemeModal] = useState<boolean>(false);
   const [showAvatarStudio, setShowAvatarStudio] = useState<boolean>(false);
   const [showStickerFactory, setShowStickerFactory] = useState<boolean>(false);
+  const [stickerFactoryInitialTab, setStickerFactoryInitialTab] = useState<StickerFactoryTab>('audio_gif');
   const [showMediaGallery, setShowMediaGallery] = useState<boolean>(false);
   const [showGroupGames, setShowGroupGames] = useState<boolean>(false);
   const [initialGroupGameType, setInitialGroupGameType] = useState<GroupGameType | null>(null);
@@ -465,6 +468,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setIsRecordingVoice(false);
   };
 
+  // Stop any playing audio sticker when switching chats or unmounting
+  useEffect(() => {
+    return () => {
+      audioStickerPlayer.stopAll();
+    };
+  }, [chat.id]);
+
   const handleSendSticker = (sticker: StickerItem) => {
     onSendMessage(chat.id, {
       senderId: 'me',
@@ -474,6 +484,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
       stickerTitle: sticker.title,
       stickerSubtitle: sticker.subtitle,
       stickerUrl: sticker.imageUrl,
+      stickerAudioUrl: sticker.audioUrl,
+      stickerAudioDuration: sticker.audioDuration,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       isRead: true,
     });
@@ -492,6 +504,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleVoiceCall = () => {
+    audioStickerPlayer.stopAll();
     if (chat.type === 'group') {
       onSendMessage(chat.id, {
         senderId: 'me',
@@ -521,6 +534,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   const handleVideoCall = () => {
+    audioStickerPlayer.stopAll();
     if (chat.type === 'group') {
       onSendMessage(chat.id, {
         senderId: 'me',
@@ -1556,16 +1570,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 const foundSticker = STICKERS.find((s) => s.id === msg.stickerId);
                 const stickerUrl = msg.stickerUrl || foundSticker?.imageUrl || '/assets/aistudio/sticker_1_e00d29e3.png';
                 const stickerTitle = msg.stickerTitle || foundSticker?.title || 'Sticker';
+                const stickerAudioUrl = msg.stickerAudioUrl || foundSticker?.audioUrl;
                 return (
                   <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} gap-1`}>
-                    <div className="relative group cursor-pointer">
-                      <img
-                        src={stickerUrl}
-                        alt={stickerTitle}
-                        className="w-40 h-40 max-w-[180px] max-h-[180px] object-contain drop-shadow-xl hover:scale-105 active:scale-95 transition-all duration-200"
-                        loading="lazy"
+                    {stickerAudioUrl ? (
+                      <AudioStickerBubble
+                        instanceId={msg.id}
+                        gifUrl={stickerUrl}
+                        audioUrl={stickerAudioUrl}
+                        title={stickerTitle}
                       />
-                    </div>
+                    ) : (
+                      <div className="relative group cursor-pointer">
+                        <img
+                          src={stickerUrl}
+                          alt={stickerTitle}
+                          referrerPolicy="no-referrer"
+                          className="w-40 h-40 max-w-[180px] max-h-[180px] object-contain drop-shadow-xl hover:scale-105 active:scale-95 transition-all duration-200"
+                          loading="lazy"
+                        />
+                      </div>
+                    )}
                     <div className="flex items-center gap-1 px-1">
                       <span className="text-[10px] text-[#8d90a0]">{msg.timestamp}</span>
                       {isMe && <CheckCheck className="w-3 h-3 text-[#38bdf8]" />}
@@ -1957,6 +1982,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button
               onClick={() => {
                 setShowAttachSheet(false);
+                setStickerFactoryInitialTab('audio_gif');
                 setShowStickerFactory(true);
               }}
               className={`flex flex-col items-center gap-1.5 p-2.5 rounded-xl transition-colors cursor-pointer ${
@@ -1966,7 +1992,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="w-10 h-10 rounded-full bg-pink-600 flex items-center justify-center text-white">
                 <Wand2 className="w-5 h-5" />
               </div>
-              <span className="text-xs font-medium">Stickers IA</span>
+              <span className="text-xs font-medium">Stickers Audio</span>
             </button>
 
             <button
@@ -2044,7 +2070,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onSelectSticker={handleSendSticker}
         onSelectGif={handleSendGif}
         customStickerPacks={user.customStickerPacks}
-        onOpenStickerFactory={() => setShowStickerFactory(true)}
+        onOpenStickerFactory={() => {
+          setStickerFactoryInitialTab('selfie');
+          setShowStickerFactory(true);
+        }}
+        onOpenAudioStickerFactory={() => {
+          setStickerFactoryInitialTab('audio_gif');
+          setShowStickerFactory(true);
+        }}
       />
 
       {/* 8. Floating Input Composer Dock */}
@@ -2775,7 +2808,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         }}
       />
 
-      {/* AI Sticker Factory */}
+      {/* AI & Audio GIF Sticker Factory */}
       <AiStickerFactoryModal
         isOpen={showStickerFactory}
         onClose={() => setShowStickerFactory(false)}
@@ -2783,6 +2816,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         onSavePacks={(packs) => onUpdateUser?.({ customStickerPacks: packs })}
         onSendSticker={handleSendSticker}
         isNightMode={isNightMode}
+        initialTab={stickerFactoryInitialTab}
       />
 
       {/* Smart Memory Album & Video Reel Creator */}

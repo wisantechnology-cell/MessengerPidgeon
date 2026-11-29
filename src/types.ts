@@ -159,6 +159,8 @@ export interface Message {
   stickerTitle?: string;
   stickerSubtitle?: string;
   stickerUrl?: string;
+  stickerAudioUrl?: string;
+  stickerAudioDuration?: number;
   timestamp: string;
   timestampMs?: number;
   isRead: boolean;
@@ -326,6 +328,8 @@ export interface StickerItem {
   title: string;
   subtitle: string;
   imageUrl: string;
+  audioUrl?: string;
+  audioDuration?: number;
   gradientClass?: string;
 }
 

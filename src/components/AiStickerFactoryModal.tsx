@@ -11,8 +11,12 @@ import {
   Loader2,
   FolderPlus,
   Check,
+  Volume2,
 } from 'lucide-react';
 import { CustomStickerPack, StickerItem } from '../types';
+import { AudioGifStickerCreator } from './AudioGifStickerCreator';
+
+export type StickerFactoryTab = 'audio_gif' | 'selfie' | 'prompt' | 'packs';
 
 interface AiStickerFactoryModalProps {
   isOpen: boolean;
@@ -21,6 +25,7 @@ interface AiStickerFactoryModalProps {
   onSavePacks: (packs: CustomStickerPack[]) => void;
   onSendSticker?: (sticker: StickerItem) => void;
   isNightMode?: boolean;
+  initialTab?: StickerFactoryTab;
 }
 
 const EMOTIONS = [
@@ -125,8 +130,9 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
   onSavePacks,
   onSendSticker,
   isNightMode = true,
+  initialTab = 'audio_gif',
 }) => {
-  const [tab, setTab] = useState<'selfie' | 'prompt' | 'packs'>('selfie');
+  const [tab, setTab] = useState<StickerFactoryTab>(initialTab);
   const [selectedPackId, setSelectedPackId] = useState<string>(customPacks[0]?.id || 'pack_personal');
   const [newPackName, setNewPackName] = useState('');
 
@@ -156,9 +162,13 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
   };
 
   useEffect(() => {
-    if (!isOpen) stopCamera();
+    if (isOpen) {
+      setTab(initialTab);
+    } else {
+      stopCamera();
+    }
     return () => stopCamera();
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   useEffect(() => {
     if (customPacks.length > 0 && !customPacks.some((p) => p.id === selectedPackId)) {
@@ -351,6 +361,16 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
         <div className="px-4 py-2.5 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-black/20">
           <button
             type="button"
+            onClick={() => setTab('audio_gif')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              tab === 'audio_gif' ? 'bg-[#0284c7] text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <Volume2 className="w-4 h-4" />
+            <span>GIF con Audio</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('selfie')}
             className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               tab === 'selfie' ? 'bg-[#0284c7] text-white' : 'bg-white/5 text-slate-300 hover:bg-white/10'
@@ -404,6 +424,21 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
                 ))}
               </select>
             </div>
+          )}
+
+          {tab === 'audio_gif' && (
+            <AudioGifStickerCreator
+              packName={activePacks.find((p) => p.id === selectedPackId)?.name || 'Stickers con Audio'}
+              isNightMode={isNightMode}
+              canSendImmediately={Boolean(onSendSticker)}
+              onSaveSticker={(sticker, sendImmediately) => {
+                addStickerToSelectedPack(sticker);
+                if (sendImmediately && onSendSticker) {
+                  onSendSticker(sticker);
+                  onClose();
+                }
+              }}
+            />
           )}
 
           {tab === 'selfie' && (
@@ -663,7 +698,17 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
                             }}
                             className="flex flex-col items-center gap-1 cursor-pointer w-full"
                           >
-                            <img src={stk.imageUrl} alt={stk.title} className="w-16 h-16 object-contain" />
+                            <div className="relative w-16 h-16 flex items-center justify-center">
+                              <img src={stk.imageUrl} alt={stk.title} referrerPolicy="no-referrer" className="w-16 h-16 object-contain rounded-lg" />
+                              {stk.audioUrl && (
+                                <span
+                                  className="absolute bottom-0.5 right-0.5 w-5 h-5 rounded-full bg-black/75 border border-white/20 text-sky-300 flex items-center justify-center"
+                                  title="Sticker con audio"
+                                >
+                                  <Volume2 className="w-3 h-3" />
+                                </span>
+                              )}
+                            </div>
                             <span className="text-[11px] font-medium truncate max-w-full">{stk.title}</span>
                           </button>
                         </div>

@@ -669,7 +669,11 @@ app.post("/api/messages/trigger", async (req, res) => {
     if (message.type === "voice") bodyText = "🎙️ Mensaje de voz";
     if (message.type === "image") bodyText = "📸 Foto adjunta";
     if (message.type === "video") bodyText = "🎬 Video adjunto";
-    if (message.type === "sticker") bodyText = `🌟 Sticker: ${message.stickerTitle || ""}`;
+    if (message.type === "sticker") {
+      bodyText = message.stickerAudioUrl
+        ? `🔊 Sticker con audio: ${message.stickerTitle || "GIF"}`
+        : `🌟 Sticker: ${message.stickerTitle || ""}`;
+    }
     if (message.type === "game_invite") bodyText = `🎮 ${message.gameData?.title || "Invitación a juego grupal"}`;
 
     const delivered = await sendWebPushBatch(
@@ -891,50 +895,82 @@ const gifSearchCache = new Map<string, { results: { id: string; title: string; u
 app.get("/api/gifs/search", async (req, res) => {
   try {
     const rawQ = String(req.query.q || "").trim();
-    if (!rawQ) {
-      return res.json({ gifs: [] });
-    }
-    const cacheKey = rawQ.toLowerCase();
+    const cacheKey = rawQ ? rawQ.toLowerCase() : "__trending__";
     const cached = gifSearchCache.get(cacheKey);
     if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
       return res.json({ gifs: cached.results });
     }
 
-    const slug = encodeURIComponent(
-      rawQ
-        .toLowerCase()
-        .replace(/[^a-z0-9áéíóúñü\s-]/gi, " ")
-        .trim()
-        .replace(/\s+/g, "-")
-    );
-
-    const response = await fetch(`https://tenor.com/search/${slug}-gifs`, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-      },
-    });
-
-    if (!response.ok) {
-      return res.json({ gifs: [] });
-    }
-
-    const html = await response.text();
-    const imgRegex = /<img[^>]+src="(https:\/\/media1?\.tenor\.com\/[^"]+\.gif)"[^>]*?(?:alt="([^"]*)")?[^>]*>/gi;
     const seen = new Set<string>();
     const results: { id: string; title: string; url: string }[] = [];
 
-    let match: RegExpExecArray | null;
-    while ((match = imgRegex.exec(html)) !== null && results.length < 24) {
-      const url = match[1];
-      const alt = (match[2] || rawQ).trim();
-      if (!seen.has(url) && !url.includes("tenor-logo")) {
-        seen.add(url);
-        results.push({
-          id: `tenor_${results.length}_${Date.now()}`,
-          title: alt.slice(0, 48) || rawQ,
-          url,
-        });
+    // 1. Query Google's Tenor GIF search API (returns original unmodified animated GIF URLs)
+    try {
+      const tenorEndpoint = rawQ
+        ? `https://g.tenor.com/v1/search?q=${encodeURIComponent(rawQ)}&key=LIVDSRZULELA&limit=24&locale=es_MX&media_filter=minimal`
+        : `https://g.tenor.com/v1/trending?key=LIVDSRZULELA&limit=24&locale=es_MX&media_filter=minimal`;
+      const apiRes = await fetch(tenorEndpoint, {
+        headers: {
+          "Accept": "application/json",
+          "User-Agent": "Mozilla/5.0 (compatible; PidgeX/1.0)",
+        },
+      });
+      if (apiRes.ok) {
+        const json: any = await apiRes.json();
+        const items = Array.isArray(json?.results) ? json.results : [];
+        for (const item of items) {
+          const mediaEntry = Array.isArray(item?.media) ? item.media[0] : null;
+          const gifUrl: string =
+            mediaEntry?.tinygif?.url ||
+            mediaEntry?.gif?.url ||
+            mediaEntry?.mediumgif?.url ||
+            "";
+          if (gifUrl && !seen.has(gifUrl)) {
+            seen.add(gifUrl);
+            results.push({
+              id: `tenor_${item?.id || results.length}_${Date.now()}`,
+              title: String(item?.content_description || item?.title || rawQ || "GIF").slice(0, 48),
+              url: gifUrl,
+            });
+          }
+          if (results.length >= 24) break;
+        }
+      }
+    } catch {}
+
+    // 2. Fallback: Tenor web search page parser if JSON API returned empty
+    if (results.length === 0 && rawQ) {
+      const slug = encodeURIComponent(
+        rawQ
+          .toLowerCase()
+          .replace(/[^a-z0-9áéíóúñü\s-]/gi, " ")
+          .trim()
+          .replace(/\s+/g, "-")
+      );
+
+      const response = await fetch(`https://tenor.com/search/${slug}-gifs`, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+          "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        },
+      });
+
+      if (response.ok) {
+        const html = await response.text();
+        const imgRegex = /<img[^>]+src="(https:\/\/(?:media1?|c)\.tenor\.com\/[^"]+\.gif)"[^>]*?(?:alt="([^"]*)")?[^>]*>/gi;
+        let match: RegExpExecArray | null;
+        while ((match = imgRegex.exec(html)) !== null && results.length < 24) {
+          const url = match[1];
+          const alt = (match[2] || rawQ).trim();
+          if (!seen.has(url) && !url.includes("tenor-logo")) {
+            seen.add(url);
+            results.push({
+              id: `tenor_web_${results.length}_${Date.now()}`,
+              title: alt.slice(0, 48) || rawQ,
+              url,
+            });
+          }
+        }
       }
     }
 

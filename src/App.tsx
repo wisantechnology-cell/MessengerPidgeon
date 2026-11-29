@@ -1325,6 +1325,10 @@ export default function App() {
                         mediaUrl: mData.mediaUrl || undefined,
                         thumbnailUrl: mData.thumbnailUrl || undefined,
                         mediaName: mData.mediaName || undefined,
+                        stickerTitle: mData.stickerTitle || undefined,
+                        stickerUrl: mData.stickerUrl || undefined,
+                        stickerAudioUrl: mData.stickerAudioUrl || undefined,
+                        stickerAudioDuration: typeof mData.stickerAudioDuration === 'number' ? mData.stickerAudioDuration : undefined,
                         timestamp:
                           mData.timestamp ||
                           new Date(mData.timestampMs || Date.now()).toLocaleTimeString([], {
@@ -1501,6 +1505,8 @@ export default function App() {
             filter: data.filter || undefined,
             stickerTitle: data.stickerTitle || undefined,
             stickerUrl: data.stickerUrl || undefined,
+            stickerAudioUrl: data.stickerAudioUrl || undefined,
+            stickerAudioDuration: typeof data.stickerAudioDuration === 'number' ? data.stickerAudioDuration : undefined,
             timestamp: data.timestamp || new Date(data.timestampMs || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             timestampMs: data.timestampMs || 0,
             isRead: true,
@@ -2582,6 +2588,8 @@ export default function App() {
       stickerTitle: messageData.stickerTitle,
       stickerSubtitle: messageData.stickerSubtitle,
       stickerUrl: messageData.stickerUrl,
+      stickerAudioUrl: messageData.stickerAudioUrl,
+      stickerAudioDuration: messageData.stickerAudioDuration,
       avatarPayload: messageData.avatarPayload,
       capsuleData: messageData.capsuleData,
       gameData: messageData.gameData,
@@ -2620,7 +2628,11 @@ export default function App() {
           let lastText = newMessage.text || '';
           if (newMessage.type === 'image') lastText = 'Foto adjunta';
           if (newMessage.type === 'voice') lastText = 'Mensaje de voz';
-          if (newMessage.type === 'sticker') lastText = `Sticker: ${newMessage.stickerTitle || 'Sticker'}`;
+          if (newMessage.type === 'sticker') {
+            lastText = newMessage.stickerAudioUrl
+              ? `🔊 Sticker con audio: ${newMessage.stickerTitle || 'GIF'}`
+              : `Sticker: ${newMessage.stickerTitle || 'Sticker'}`;
+          }
           if (newMessage.type === 'gif') lastText = `GIF: ${newMessage.mediaName || 'Animación'}`;
           if (newMessage.type === 'video') lastText = 'Video adjunto';
           if (newMessage.type === 'avatar_msg') lastText = `Avatar IA: ${newMessage.text || 'Mensaje animado'}`;
@@ -2682,6 +2694,8 @@ export default function App() {
         filter: newMessage.filter || null,
         stickerTitle: newMessage.stickerTitle || null,
         stickerUrl: newMessage.stickerUrl || null,
+        stickerAudioUrl: newMessage.stickerAudioUrl || null,
+        stickerAudioDuration: typeof newMessage.stickerAudioDuration === 'number' ? newMessage.stickerAudioDuration : null,
         avatarPayload: newMessage.avatarPayload || null,
         capsuleData: newMessage.capsuleData || null,
         gameData: newMessage.gameData || null,
@@ -2695,7 +2709,11 @@ export default function App() {
       let lastText = newMessage.text || '';
       if (newMessage.type === 'image') lastText = 'Foto adjunta';
       if (newMessage.type === 'voice') lastText = 'Mensaje de voz';
-      if (newMessage.type === 'sticker') lastText = `Sticker: ${newMessage.stickerTitle || 'Sticker'}`;
+      if (newMessage.type === 'sticker') {
+        lastText = newMessage.stickerAudioUrl
+          ? `🔊 Sticker con audio: ${newMessage.stickerTitle || 'GIF'}`
+          : `Sticker: ${newMessage.stickerTitle || 'Sticker'}`;
+      }
       if (newMessage.type === 'gif') lastText = `GIF: ${newMessage.mediaName || 'Animación'}`;
       if (newMessage.type === 'video') lastText = 'Video adjunto';
       if (newMessage.type === 'avatar_msg') lastText = `Avatar IA: ${newMessage.text || 'Mensaje animado'}`;
