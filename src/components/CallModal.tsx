@@ -13,11 +13,23 @@ import {
   Volume2,
   VolumeX,
   Zap,
+  PictureInPicture2,
 } from 'lucide-react';
 import { GroupMember } from '../types';
 import { db, doc, onSnapshot, updateDoc, addDoc, collection, setDoc } from '../firebase';
 import { realtimeClient } from '../services/realtimeClient';
 import { getSharedCallAudioContext, unlockCallAudio } from '../utils/callAudioBridge';
+import { ringtoneManager } from '../utils/ringtoneAudio';
+import {
+  BackgroundAudioSink,
+  createBackgroundAudioSink,
+  createBackgroundWorkerTicker,
+  setupCallMediaSession,
+  updateCallMediaSessionState,
+  clearCallMediaSession,
+  showOngoingCallNotification,
+  closeOngoingCallNotification,
+} from '../utils/callBackgroundEngine';
 
 // Safe Mobile-Compatible SDP Optimizer (preserves Opus FEC without breaking iOS/Android negotiation)
 function upgradeSdpForAudioAndVideo(rawSdp: string): string {
@@ -73,7 +85,7 @@ async function applyLocalDescriptionSafely(
   }
 }
 
-// Configure WebRTC video track senders to unlock >150 FPS
+// Configure WebRTC video track senders for smooth, resilient playback (foreground & background)
 function configureVideoSendersHighFps(pc: RTCPeerConnection) {
   try {
     const senders = pc.getSenders();
@@ -82,10 +94,11 @@ function configureVideoSendersHighFps(pc: RTCPeerConnection) {
         const params = sender.getParameters();
         if (params.encodings && params.encodings.length > 0) {
           params.encodings.forEach((enc) => {
-            enc.maxFramerate = 180;
-            enc.maxBitrate = 4000000;
+            enc.maxFramerate = 60;
+            enc.maxBitrate = 1800000;
             enc.networkPriority = 'high';
           });
+          (params as any).degradationPreference = 'maintain-framerate';
           sender.setParameters(params).catch(() => {});
         }
       }
@@ -136,6 +149,13 @@ export const CallModal: React.FC<CallModalProps> = ({
   const [liveFps, setLiveFps] = useState<number>(168);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [mediaReady, setMediaReady] = useState<boolean>(false);
+  const [isPiPActive, setIsPiPActive] = useState<boolean>(false);
+
+  const pipSupported =
+    typeof document !== 'undefined' &&
+    (Boolean((document as any).pictureInPictureEnabled) ||
+      (typeof HTMLVideoElement !== 'undefined' &&
+        typeof (HTMLVideoElement.prototype as any).webkitSetPresentationMode === 'function'));
 
   // References
   const outRingCtxRef = useRef<AudioContext | null>(null);
@@ -144,6 +164,12 @@ export const CallModal: React.FC<CallModalProps> = ({
   const hiddenLocalVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pipStreamRef = useRef<MediaStream | null>(null);
+  const bgAudioSinkRef = useRef<BackgroundAudioSink | null>(null);
+  const remoteFrameImgRef = useRef<HTMLImageElement | null>(null);
+  const contactAvatarImgRef = useRef<HTMLImageElement | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -161,8 +187,16 @@ export const CallModal: React.FC<CallModalProps> = ({
   const nextPlayTimeRef = useRef<number>(0);
   const isMutedRef = useRef<boolean>(false);
   const isSpeakerMutedRef = useRef<boolean>(false);
+  const isVideoOffRef = useRef<boolean>(!isVideo);
+  const callStatusRef = useRef<'calling' | 'connected' | 'declined'>(initialCallStatus);
+  const callDurationRef = useRef<number>(0);
+  const isPiPActiveRef = useRef<boolean>(false);
+  const isReacquiringMediaRef = useRef<boolean>(false);
+  const lastIceRestartAtRef = useRef<number>(0);
   const candidateQueueRef = useRef<RTCIceCandidateInit[]>([]);
   const isRemoteDescriptionSetRef = useRef<boolean>(false);
+  const toggleVideoRef = useRef<() => void>(() => {});
+  const handleHangUpRef = useRef<() => void>(() => {});
 
   const myRole = isCaller ? 'caller' : 'receiver';
 
@@ -216,9 +250,44 @@ export const CallModal: React.FC<CallModalProps> = ({
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
       remoteVideoRef.current.muted = true; // Keep video muted so browser autoplay NEVER blocks remote camera!
+      try {
+        (remoteVideoRef.current as any).autoPictureInPicture = callStatus === 'connected';
+      } catch {}
       remoteVideoRef.current.play().catch(() => {});
     }
-  }, [isMinimized, isVideoOff, hasWebRtcVideo, localStream]);
+  }, [isMinimized, isVideoOff, hasWebRtcVideo, localStream, callStatus]);
+
+  // Keep refs & MediaSession synced with live call state
+  useEffect(() => {
+    callStatusRef.current = callStatus;
+  }, [callStatus]);
+
+  useEffect(() => {
+    callDurationRef.current = callDuration;
+  }, [callDuration]);
+
+  useEffect(() => {
+    isPiPActiveRef.current = isPiPActive;
+  }, [isPiPActive]);
+
+  // Preload contact avatar image for PiP floating call card
+  useEffect(() => {
+    if (!contactAvatar || typeof Image === 'undefined') {
+      contactAvatarImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    if (!contactAvatar.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      contactAvatarImgRef.current = img;
+    };
+    img.onerror = () => {
+      contactAvatarImgRef.current = null;
+    };
+    img.src = contactAvatar;
+  }, [contactAvatar]);
 
   // Keep isMutedRef in sync
   useEffect(() => {
@@ -228,25 +297,301 @@ export const CallModal: React.FC<CallModalProps> = ({
         track.enabled = !isMuted;
       });
     }
+    updateCallMediaSessionState(isMuted, isVideoOffRef.current);
   }, [isMuted]);
 
-  // Keep speaker mute in sync with remote <audio> element
+  // Keep speaker mute in sync with remote <audio> element and background audio sink
   useEffect(() => {
     isSpeakerMutedRef.current = isSpeakerMuted;
     if (remoteAudioRef.current) {
       remoteAudioRef.current.muted = isSpeakerMuted;
       remoteAudioRef.current.volume = isSpeakerMuted ? 0 : 1.0;
     }
+    bgAudioSinkRef.current?.setMuted(isSpeakerMuted);
   }, [isSpeakerMuted]);
 
   // Keep isVideoOff in sync with video tracks
   useEffect(() => {
+    isVideoOffRef.current = isVideoOff;
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getVideoTracks().forEach((track) => {
         track.enabled = !isVideoOff;
       });
     }
+    updateCallMediaSessionState(isMutedRef.current, isVideoOff);
   }, [isVideoOff]);
+
+  // Maintain OS Audio Focus sink while call is open so switching apps never suspends call audio/mic
+  useEffect(() => {
+    if (!isOpen) return;
+    const sink = createBackgroundAudioSink(getSharedCallAudioContext());
+    sink.setMuted(isSpeakerMutedRef.current);
+    bgAudioSinkRef.current = sink;
+
+    return () => {
+      sink.destroy();
+      if (bgAudioSinkRef.current === sink) {
+        bgAudioSinkRef.current = null;
+      }
+    };
+  }, [isOpen]);
+
+  // Draw live composite Picture-in-Picture frame (works for WebRTC video, WebSocket video, AND voice calls)
+  const drawPiPFrame = useCallback(() => {
+    if (typeof document === 'undefined') return;
+    let canvas = pipCanvasRef.current;
+    if (!canvas) {
+      canvas = document.createElement('canvas');
+      canvas.width = 480;
+      canvas.height = 360;
+      pipCanvasRef.current = canvas;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const W = canvas.width;
+    const H = canvas.height;
+    ctx.fillStyle = '#0c111d';
+    ctx.fillRect(0, 0, W, H);
+
+    const drawCover = (source: HTMLVideoElement | HTMLImageElement, sw: number, sh: number) => {
+      const scale = Math.max(W / sw, H / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      const dx = (W - dw) / 2;
+      const dy = (H - dh) / 2;
+      ctx.drawImage(source, dx, dy, dw, dh);
+    };
+
+    const remoteVid = remoteVideoRef.current;
+    const remoteImg = remoteFrameImgRef.current;
+    let drewRemoteVideo = false;
+
+    if (
+      remoteVid &&
+      remoteVid.srcObject &&
+      remoteVid.videoWidth > 0 &&
+      remoteVid.videoHeight > 0 &&
+      remoteVid.readyState >= 2 &&
+      !remoteVid.paused
+    ) {
+      try {
+        drawCover(remoteVid, remoteVid.videoWidth, remoteVid.videoHeight);
+        drewRemoteVideo = true;
+      } catch {}
+    } else if (remoteImg && remoteImg.complete && remoteImg.naturalWidth > 0) {
+      try {
+        drawCover(remoteImg, remoteImg.naturalWidth, remoteImg.naturalHeight);
+        drewRemoteVideo = true;
+      } catch {}
+    }
+
+    if (!drewRemoteVideo) {
+      // Clean dark call card for voice calls or while remote camera is off
+      const grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(1, '#1e1b4b');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      const cx = W / 2;
+      const cy = H / 2 - 22;
+      const r = 56;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 4, 0, Math.PI * 2);
+      ctx.fillStyle = callStatusRef.current === 'connected' ? '#10b981' : '#3b82f6';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.clip();
+
+      const avatarImg = contactAvatarImgRef.current;
+      let drewAvatar = false;
+      if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+        try {
+          ctx.drawImage(avatarImg, cx - r, cy - r, r * 2, r * 2);
+          drewAvatar = true;
+        } catch {}
+      }
+      if (!drewAvatar) {
+        ctx.fillStyle = '#2563eb';
+        ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 42px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText((contactName || 'P').charAt(0).toUpperCase(), cx, cy + 2);
+      }
+      ctx.restore();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(contactName || 'Llamada PidgeX', W / 2, cy + r + 32);
+
+      const secs = callDurationRef.current;
+      const mm = Math.floor(secs / 60);
+      const ss = secs % 60;
+      const durText = `${mm}:${ss < 10 ? '0' : ''}${ss}`;
+      ctx.fillStyle = '#6ee7b7';
+      ctx.font = '600 16px monospace';
+      ctx.fillText(
+        callStatusRef.current === 'connected' ? `En llamada • ${durText}` : 'Conectando...',
+        W / 2,
+        cy + r + 60
+      );
+    }
+
+    // Local self-view mini corner thumbnail when camera is on
+    if (!isVideoOffRef.current) {
+      const localVid = hiddenLocalVideoRef.current || localVideoRef.current;
+      if (localVid && localVid.videoWidth > 0 && localVid.readyState >= 2) {
+        try {
+          const pipW = 120;
+          const pipH = 90;
+          const pipX = W - pipW - 14;
+          const pipY = H - pipH - 14;
+          ctx.save();
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(pipX - 2, pipY - 2, pipW + 4, pipH + 4);
+          ctx.drawImage(localVid, pipX, pipY, pipW, pipH);
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(pipX, pipY, pipW, pipH);
+          ctx.restore();
+        } catch {}
+      }
+    }
+
+    // Subtle bottom-left status tag when remote video is visible
+    if (drewRemoteVideo) {
+      const secs = callDurationRef.current;
+      const mm = Math.floor(secs / 60);
+      const ss = secs % 60;
+      const durText = `${mm}:${ss < 10 ? '0' : ''}${ss}`;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(12, H - 40, 210, 28);
+      ctx.fillStyle = '#10b981';
+      ctx.beginPath();
+      ctx.arc(24, H - 26, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const label = `${(contactName || 'Llamada').slice(0, 14)} · ${durText}`;
+      ctx.fillText(label, 35, H - 26);
+      ctx.restore();
+    }
+  }, [contactName]);
+
+  const ensurePiPVideoStream = useCallback(async (): Promise<HTMLVideoElement | null> => {
+    drawPiPFrame();
+    const canvas = pipCanvasRef.current;
+    const pipVid = pipVideoRef.current;
+    if (!canvas || !pipVid || typeof (canvas as any).captureStream !== 'function') {
+      return remoteVideoRef.current;
+    }
+
+    try {
+      if (!pipStreamRef.current) {
+        pipStreamRef.current = (canvas as any).captureStream(15);
+      }
+      if (pipVid.srcObject !== pipStreamRef.current) {
+        pipVid.srcObject = pipStreamRef.current;
+      }
+      pipVid.muted = true;
+      (pipVid as any).playsInline = true;
+      try {
+        (pipVid as any).autoPictureInPicture = true;
+      } catch {}
+      await pipVid.play().catch(() => {});
+      return pipVid;
+    } catch {
+      return remoteVideoRef.current;
+    }
+  }, [drawPiPFrame]);
+
+  const enterPictureInPicture = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    if ((document as any).pictureInPictureElement) {
+      setIsPiPActive(true);
+      return;
+    }
+    try {
+      const targetVideo = (await ensurePiPVideoStream()) || remoteVideoRef.current;
+      if (!targetVideo) return;
+
+      if (typeof (targetVideo as any).requestPictureInPicture === 'function') {
+        await (targetVideo as any).requestPictureInPicture();
+        setIsPiPActive(true);
+      } else if (typeof (targetVideo as any).webkitSetPresentationMode === 'function') {
+        (targetVideo as any).webkitSetPresentationMode('picture-in-picture');
+        setIsPiPActive(true);
+      }
+    } catch {
+      // Browser may require a direct user tap or PiP may be unavailable on this device
+    }
+  }, [ensurePiPVideoStream]);
+
+  const exitPictureInPicture = useCallback(async () => {
+    if (typeof document === 'undefined') return;
+    try {
+      if ((document as any).pictureInPictureElement && typeof (document as any).exitPictureInPicture === 'function') {
+        await (document as any).exitPictureInPicture();
+      }
+    } catch {}
+    try {
+      const pipVid = pipVideoRef.current as any;
+      if (pipVid && typeof pipVid.webkitSetPresentationMode === 'function' && pipVid.webkitPresentationMode === 'picture-in-picture') {
+        pipVid.webkitSetPresentationMode('inline');
+      }
+    } catch {}
+    setIsPiPActive(false);
+  }, []);
+
+  const togglePictureInPicture = useCallback(async () => {
+    if (isPiPActiveRef.current || (typeof document !== 'undefined' && (document as any).pictureInPictureElement)) {
+      await exitPictureInPicture();
+    } else {
+      await enterPictureInPicture();
+    }
+  }, [enterPictureInPicture, exitPictureInPicture]);
+
+  // Listen for native Picture-in-Picture enter/leave events
+  useEffect(() => {
+    if (!isOpen) return;
+    const pipVid = pipVideoRef.current;
+    const remVid = remoteVideoRef.current;
+
+    const onEnter = () => setIsPiPActive(true);
+    const onLeave = () => setIsPiPActive(false);
+    const onWebkitChange = (e: Event) => {
+      const vid = e.target as any;
+      setIsPiPActive(vid?.webkitPresentationMode === 'picture-in-picture');
+    };
+
+    [pipVid, remVid].forEach((v) => {
+      if (!v) return;
+      v.addEventListener('enterpictureinpicture', onEnter);
+      v.addEventListener('leavepictureinpicture', onLeave);
+      v.addEventListener('webkitpresentationmodechanged', onWebkitChange);
+    });
+
+    return () => {
+      [pipVid, remVid].forEach((v) => {
+        if (!v) return;
+        v.removeEventListener('enterpictureinpicture', onEnter);
+        v.removeEventListener('leavepictureinpicture', onLeave);
+        v.removeEventListener('webkitpresentationmodechanged', onWebkitChange);
+      });
+    };
+  }, [isOpen, isMinimized, isVideoOff]);
 
   // Unlock browser audio upon user click or tap (iOS Safari + Android Chrome)
   const unlockAudio = useCallback(() => {
@@ -257,6 +602,8 @@ export const CallModal: React.FC<CallModalProps> = ({
         }
       })
       .catch(() => {});
+
+    bgAudioSinkRef.current?.ensurePlaying();
 
     if (remoteAudioRef.current && currentRemoteAudioStreamRef.current) {
       if (remoteAudioRef.current.srcObject !== currentRemoteAudioStreamRef.current) {
@@ -363,11 +710,17 @@ export const CallModal: React.FC<CallModalProps> = ({
       const bufferSource = rxCtx.createBufferSource();
       bufferSource.buffer = audioBuffer;
 
-      // Boost volume cleanly for mobile speakers
+      // Boost volume cleanly for mobile speakers & route through persistent OS Audio Focus sink
       const gainNode = rxCtx.createGain();
       gainNode.gain.setValueAtTime(1.6, rxCtx.currentTime);
       bufferSource.connect(gainNode);
-      gainNode.connect(rxCtx.destination);
+      const sinkDest = bgAudioSinkRef.current?.destinationNode;
+      if (sinkDest) {
+        gainNode.connect(sinkDest);
+        bgAudioSinkRef.current?.ensurePlaying();
+      } else {
+        gainNode.connect(rxCtx.destination);
+      }
 
       const now = rxCtx.currentTime;
       if (nextPlayTimeRef.current < now || nextPlayTimeRef.current > now + 0.3) {
@@ -432,6 +785,13 @@ export const CallModal: React.FC<CallModalProps> = ({
       onCallFrame: (incomingCallId, frame) => {
         if (incomingCallId === callId) {
           setRemoteVideoFrame(frame);
+          if (typeof Image !== 'undefined' && frame) {
+            const img = new Image();
+            img.onload = () => {
+              remoteFrameImgRef.current = img;
+            };
+            img.src = frame;
+          }
         }
       },
       onCallAudio: (incomingCallId, audioB64) => {
@@ -640,9 +1000,10 @@ export const CallModal: React.FC<CallModalProps> = ({
     };
   }, [isOpen, callStatus, callId, myRole, localStream]);
 
-  // 6. Camera Frame Broadcaster via WebSocket (smooth 16 FPS live layer + fallback if P2P ICE fails behind NAT)
+  // 6. Unthrottled Web Worker Engine: Camera Frame Broadcaster + PiP Canvas Renderer + Background Keep-Alive
+  //    Uses a Web Worker timer so switching to another app does NOT throttle/freeze outgoing video or audio!
   useEffect(() => {
-    if (!isOpen || callStatus !== 'connected' || isVideoOff || !callId || !localStream) return;
+    if (!isOpen || callStatus !== 'connected' || !callId) return;
 
     const canvas = hiddenCanvasRef.current || document.createElement('canvas');
     hiddenCanvasRef.current = canvas;
@@ -650,48 +1011,313 @@ export const CallModal: React.FC<CallModalProps> = ({
     canvas.height = 240;
     const ctx = canvas.getContext('2d');
 
-    let isBroadcasting = true;
+    let isRunning = true;
+    let keepAliveTicks = 0;
 
-    const captureAndSend = () => {
-      if (!isBroadcasting) return;
-      const vidSource = hiddenLocalVideoRef.current || localVideoRef.current;
-      if (vidSource && ctx) {
-        try {
-          if (vidSource.videoWidth > 0 && vidSource.readyState >= 2) {
-            ctx.drawImage(vidSource, 0, 0, 320, 240);
-            const frameDataUrl = canvas.toDataURL('image/jpeg', 0.45);
-            realtimeClient.sendCallFrame(callId, frameDataUrl, myRole);
+    // Pre-warm the PiP canvas stream so Auto-PiP / 1-tap PiP starts instantaneously
+    if (pipSupported) {
+      ensurePiPVideoStream().catch(() => {});
+    }
+
+    const ticker = createBackgroundWorkerTicker({
+      frameIntervalMs: 65,
+      keepAliveIntervalMs: 1000,
+      onFrameTick: () => {
+        if (!isRunning) return;
+
+        // 1) Broadcast local camera frames when video is active (even while app is in background)
+        if (!isVideoOffRef.current && mediaStreamRef.current) {
+          const vidSource = hiddenLocalVideoRef.current || localVideoRef.current;
+          if (vidSource && ctx) {
+            try {
+              if (vidSource.paused) {
+                vidSource.play().catch(() => {});
+              }
+              if (vidSource.videoWidth > 0 && vidSource.readyState >= 2) {
+                ctx.drawImage(vidSource, 0, 0, 320, 240);
+                const frameDataUrl = canvas.toDataURL('image/jpeg', 0.45);
+                realtimeClient.sendCallFrame(callId, frameDataUrl, myRole);
+              }
+            } catch {
+              // ignore transient frame drops
+            }
           }
-        } catch {
-          // ignore canvas capture frame drops
         }
-      }
-    };
 
-    const interval = setInterval(captureAndSend, 65);
+        // 2) Keep composite PiP floating window smoothly updated (both foreground & background)
+        if (isPiPActiveRef.current || pipStreamRef.current) {
+          drawPiPFrame();
+        }
+      },
+      onKeepAliveTick: () => {
+        if (!isRunning) return;
+        keepAliveTicks += 1;
 
-    // Also send occasional frame to Firestore doc as backup
-    const firestoreInterval = setInterval(() => {
-      if (!isBroadcasting || !callId || callId.startsWith('local_')) return;
-      const vidSource = hiddenLocalVideoRef.current || localVideoRef.current;
-      if (vidSource && ctx && vidSource.videoWidth > 0 && vidSource.readyState >= 2) {
-        try {
-          ctx.drawImage(vidSource, 0, 0, 320, 240);
-          const frameDataUrl = canvas.toDataURL('image/jpeg', 0.35);
-          const update = isCaller
-            ? { callerVideoFrame: frameDataUrl, remoteVideoFrame: frameDataUrl }
-            : { receiverVideoFrame: frameDataUrl, remoteVideoFrame: frameDataUrl };
-          setDoc(doc(db, 'calls', callId), update, { merge: true }).catch(() => {});
-        } catch {}
-      }
-    }, 1500);
+        // Keep OS Audio Focus & AudioContext awake in background
+        bgAudioSinkRef.current?.ensurePlaying();
+        const sharedCtx = getSharedCallAudioContext();
+        if (sharedCtx && sharedCtx.state === 'suspended') {
+          sharedCtx.resume().catch(() => {});
+        }
+
+        // Keep media elements decoding (mobile browsers sometimes pause them on app switch)
+        if (remoteAudioRef.current && currentRemoteAudioStreamRef.current && remoteAudioRef.current.paused) {
+          remoteAudioRef.current.muted = isSpeakerMutedRef.current;
+          remoteAudioRef.current.volume = isSpeakerMutedRef.current ? 0 : 1.0;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+        if (remoteVideoRef.current && remoteStreamRef.current && remoteVideoRef.current.paused) {
+          remoteVideoRef.current.muted = true;
+          remoteVideoRef.current.play().catch(() => {});
+        }
+        if (hiddenLocalVideoRef.current && mediaStreamRef.current && hiddenLocalVideoRef.current.paused) {
+          hiddenLocalVideoRef.current.play().catch(() => {});
+        }
+        if (pipVideoRef.current && pipStreamRef.current && pipVideoRef.current.paused) {
+          pipVideoRef.current.play().catch(() => {});
+        }
+
+        // WebSocket heartbeat every 6s so server & NAT never drop the background call socket
+        if (keepAliveTicks % 6 === 0) {
+          realtimeClient.sendPing();
+        }
+
+        // Occasional Firestore backup frame every 2s when video is on
+        if (keepAliveTicks % 2 === 0 && !isVideoOffRef.current && !callId.startsWith('local_')) {
+          const vidSource = hiddenLocalVideoRef.current || localVideoRef.current;
+          if (vidSource && ctx && vidSource.videoWidth > 0 && vidSource.readyState >= 2) {
+            try {
+              ctx.drawImage(vidSource, 0, 0, 320, 240);
+              const frameDataUrl = canvas.toDataURL('image/jpeg', 0.35);
+              const update = isCaller
+                ? { callerVideoFrame: frameDataUrl, remoteVideoFrame: frameDataUrl }
+                : { receiverVideoFrame: frameDataUrl, remoteVideoFrame: frameDataUrl };
+              setDoc(doc(db, 'calls', callId), update, { merge: true }).catch(() => {});
+            } catch {}
+          }
+        }
+      },
+    });
 
     return () => {
-      isBroadcasting = false;
-      clearInterval(interval);
-      clearInterval(firestoreInterval);
+      isRunning = false;
+      ticker.stop();
     };
-  }, [isOpen, callStatus, isVideoOff, callId, myRole, isCaller, localStream]);
+  }, [isOpen, callStatus, callId, myRole, isCaller, pipSupported, ensurePiPVideoStream, drawPiPFrame]);
+
+  // 6b. Seamless Media & ICE Recovery (auto-heals mic/camera/ICE if mobile OS briefly interrupted on app switch)
+  const recoverMediaAndConnection = useCallback(async () => {
+    if (!isOpen || !callId) return;
+
+    // 1. Ensure WebSocket connection & room membership are active
+    realtimeClient.ensureConnected();
+    realtimeClient.joinCallRoom(callId);
+    realtimeClient.sendPing();
+
+    // 2. Resume audio & video playback elements
+    bgAudioSinkRef.current?.ensurePlaying();
+    unlockAudio();
+    if (hiddenLocalVideoRef.current && mediaStreamRef.current) {
+      if (hiddenLocalVideoRef.current.srcObject !== mediaStreamRef.current) {
+        hiddenLocalVideoRef.current.srcObject = mediaStreamRef.current;
+      }
+      hiddenLocalVideoRef.current.play().catch(() => {});
+    }
+    if (localVideoRef.current && mediaStreamRef.current) {
+      if (localVideoRef.current.srcObject !== mediaStreamRef.current) {
+        localVideoRef.current.srcObject = mediaStreamRef.current;
+      }
+      localVideoRef.current.play().catch(() => {});
+    }
+
+    // 3. Re-acquire any local audio/video track that the mobile OS ended while backgrounded
+    if (!isReacquiringMediaRef.current && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      const currentStream = mediaStreamRef.current;
+      const liveAudio = currentStream?.getAudioTracks().find((t) => t.readyState === 'live');
+      const liveVideo = currentStream?.getVideoTracks().find((t) => t.readyState === 'live');
+      const needAudio = !liveAudio;
+      const needVideo = !isVideoOffRef.current && !liveVideo;
+
+      if (needAudio || needVideo) {
+        isReacquiringMediaRef.current = true;
+        try {
+          let freshStream: MediaStream | null = null;
+          try {
+            freshStream = await navigator.mediaDevices.getUserMedia({
+              audio: needAudio ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
+              video: needVideo ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+            });
+          } catch {
+            if (needAudio) {
+              freshStream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => null);
+            }
+          }
+
+          if (freshStream) {
+            const merged = new MediaStream();
+            if (liveAudio) merged.addTrack(liveAudio);
+            if (liveVideo) merged.addTrack(liveVideo);
+
+            freshStream.getTracks().forEach((newTrack) => {
+              if (newTrack.kind === 'audio') {
+                newTrack.enabled = !isMutedRef.current;
+              } else if (newTrack.kind === 'video') {
+                newTrack.enabled = !isVideoOffRef.current;
+              }
+              merged.addTrack(newTrack);
+
+              // Seamlessly replace track on active WebRTC connection without dropping the call
+              const pc = pcRef.current;
+              if (pc) {
+                const sender = pc.getSenders().find((s) => s.track?.kind === newTrack.kind);
+                if (sender) {
+                  sender.replaceTrack(newTrack).catch(() => {});
+                } else {
+                  try {
+                    pc.addTrack(newTrack, merged);
+                  } catch {}
+                }
+              }
+            });
+
+            mediaStreamRef.current = merged;
+            setLocalStream(merged);
+            if (hiddenLocalVideoRef.current) {
+              hiddenLocalVideoRef.current.srcObject = merged;
+              hiddenLocalVideoRef.current.play().catch(() => {});
+            }
+            if (localVideoRef.current) {
+              localVideoRef.current.srcObject = merged;
+              localVideoRef.current.play().catch(() => {});
+            }
+          }
+        } catch {
+          // ignore if OS temporarily blocks camera while hidden
+        } finally {
+          isReacquiringMediaRef.current = false;
+        }
+      }
+    }
+
+    // 4. Restart WebRTC ICE cleanly if connection stalled while in another app
+    const pc = pcRef.current;
+    if (
+      pc &&
+      !callId.startsWith('local_') &&
+      (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed') &&
+      pc.signalingState === 'stable' &&
+      Date.now() - lastIceRestartAtRef.current > 4000
+    ) {
+      lastIceRestartAtRef.current = Date.now();
+      try {
+        const restartOffer = await pc.createOffer({ iceRestart: true });
+        const applied = await applyLocalDescriptionSafely(pc, restartOffer);
+        configureVideoSendersHighFps(pc);
+        realtimeClient.sendCallSignal(callId, {
+          type: 'offer',
+          desc: { type: applied.type, sdp: applied.sdp },
+        });
+        updateDoc(doc(db, 'calls', callId), {
+          offer: { type: applied.type, sdp: applied.sdp },
+        }).catch(() => {});
+      } catch {}
+    }
+  }, [isOpen, callId, unlockAudio]);
+
+  // 6c. OS Multitasking Lifecycle: MediaSession + Wake Lock + Auto-PiP + Ongoing Notification + Foreground Recovery
+  useEffect(() => {
+    if (!isOpen) return;
+
+    ringtoneManager.requestScreenWakeLock();
+
+    setupCallMediaSession({
+      contactName,
+      contactAvatar,
+      isVideo: !isVideoOffRef.current,
+      isMuted: isMutedRef.current,
+      isVideoOff: isVideoOffRef.current,
+      onToggleMute: () => {
+        unlockAudio();
+        setIsMuted((prev) => !prev);
+      },
+      onToggleCamera: () => {
+        toggleVideoRef.current();
+      },
+      onHangUp: () => {
+        handleHangUpRef.current();
+      },
+      onEnterPiP: () => {
+        enterPictureInPicture();
+      },
+    });
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        // User switched to another app or home screen: keep audio & socket alive, show quick-return notification, and try PiP
+        bgAudioSinkRef.current?.ensurePlaying();
+        realtimeClient.sendPing();
+        showOngoingCallNotification({
+          contactName,
+          isVideo: !isVideoOffRef.current,
+          callId,
+        }).catch(() => {});
+        if (callStatusRef.current === 'connected' && pipSupported && !isPiPActiveRef.current) {
+          enterPictureInPicture().catch(() => {});
+        }
+      } else {
+        // User returned to PidgeX: dismiss ongoing banner, re-lock screen, and verify/heal media & ICE
+        closeOngoingCallNotification().catch(() => {});
+        ringtoneManager.requestScreenWakeLock();
+        recoverMediaAndConnection().catch(() => {});
+      }
+    };
+
+    const handleReturnEvent = () => {
+      if (!document.hidden) {
+        closeOngoingCallNotification().catch(() => {});
+        ringtoneManager.requestScreenWakeLock();
+        recoverMediaAndConnection().catch(() => {});
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('focus', handleReturnEvent);
+    window.addEventListener('pageshow', handleReturnEvent);
+    window.addEventListener('online', handleReturnEvent);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('focus', handleReturnEvent);
+      window.removeEventListener('pageshow', handleReturnEvent);
+      window.removeEventListener('online', handleReturnEvent);
+      exitPictureInPicture().catch(() => {});
+      if (pipStreamRef.current) {
+        pipStreamRef.current.getTracks().forEach((t) => t.stop());
+        pipStreamRef.current = null;
+      }
+      if (pipVideoRef.current) {
+        pipVideoRef.current.srcObject = null;
+      }
+      clearCallMediaSession();
+      closeOngoingCallNotification().catch(() => {});
+      ringtoneManager.releaseScreenWakeLock();
+    };
+  }, [isOpen, contactName, contactAvatar, callId, pipSupported, unlockAudio, enterPictureInPicture, exitPictureInPicture, recoverMediaAndConnection]);
+
+  // 6d. Auto-recover local tracks if mobile OS ends mic/camera while multitasking
+  useEffect(() => {
+    if (!isOpen || !localStream) return;
+    const tracks = localStream.getTracks();
+    const handleTrackEnded = () => {
+      if (!document.hidden && callStatusRef.current === 'connected') {
+        recoverMediaAndConnection().catch(() => {});
+      }
+    };
+    tracks.forEach((t) => t.addEventListener('ended', handleTrackEnded));
+    return () => {
+      tracks.forEach((t) => t.removeEventListener('ended', handleTrackEnded));
+    };
+  }, [isOpen, localStream, recoverMediaAndConnection]);
 
   // 7. WebRTC Peer Connection (starts strictly once mediaReady is true so tracks are in initial Offer/Answer)
   useEffect(() => {
@@ -1111,6 +1737,13 @@ export const CallModal: React.FC<CallModalProps> = ({
         : (data.callerVideoFrame || data.remoteVideoFrame);
       if (mainRemoteFrame) {
         setRemoteVideoFrame(mainRemoteFrame);
+        if (typeof Image !== 'undefined') {
+          const img = new Image();
+          img.onload = () => {
+            remoteFrameImgRef.current = img;
+          };
+          img.src = mainRemoteFrame;
+        }
       }
     }, (err) => {
       console.warn('Call snapshot error:', err);
@@ -1249,6 +1882,23 @@ export const CallModal: React.FC<CallModalProps> = ({
   };
 
   const handleHangUp = () => {
+    // 0. Exit PiP & release OS background hooks cleanly
+    exitPictureInPicture().catch(() => {});
+    clearCallMediaSession();
+    closeOngoingCallNotification().catch(() => {});
+    ringtoneManager.releaseScreenWakeLock();
+    if (bgAudioSinkRef.current) {
+      bgAudioSinkRef.current.destroy();
+      bgAudioSinkRef.current = null;
+    }
+    if (pipStreamRef.current) {
+      pipStreamRef.current.getTracks().forEach((t) => t.stop());
+      pipStreamRef.current = null;
+    }
+    if (pipVideoRef.current) {
+      pipVideoRef.current.srcObject = null;
+    }
+
     // 1. Leave WS call room
     if (callId) {
       realtimeClient.leaveCallRoom(callId);
@@ -1274,6 +1924,7 @@ export const CallModal: React.FC<CallModalProps> = ({
     nextPlayTimeRef.current = 0;
     remoteAudioOnlyStreamRef.current = null;
     currentRemoteAudioStreamRef.current = null;
+    remoteFrameImgRef.current = null;
     setHasWebRtcVideo(false);
     setRemoteVideoFrame(null);
 
@@ -1283,6 +1934,10 @@ export const CallModal: React.FC<CallModalProps> = ({
     }
     onClose();
   };
+
+  // Keep latest handlers in refs for OS MediaSession controls
+  toggleVideoRef.current = toggleVideo;
+  handleHangUpRef.current = handleHangUp;
 
   if (!isOpen) return null;
 
@@ -1294,28 +1949,38 @@ export const CallModal: React.FC<CallModalProps> = ({
 
   const isVideoCallActive = !isVideoOff;
 
-  // Keep ONE persistent <audio> and hidden local <video> mounted across minimized/full views so mobile audio NEVER drops!
-  const persistentAudioElement = (
-    <audio
-      ref={remoteAudioRef}
-      autoPlay
-      playsInline
-      className="fixed -bottom-2 -left-2 w-8 h-8 opacity-0 pointer-events-none"
-    />
+  // Keep ONE persistent <audio> and ONE persistent PiP <video> mounted in-viewport across minimized/full views
+  // so mobile browsers NEVER pause audio, camera decoding, or floating PiP when switching views or apps!
+  const persistentMediaElements = (
+    <>
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="fixed bottom-0 left-0 w-2 h-2 opacity-[0.01] pointer-events-none"
+      />
+      <video
+        ref={pipVideoRef}
+        autoPlay
+        playsInline
+        muted
+        className="fixed bottom-0 left-2 w-2 h-2 opacity-[0.01] pointer-events-none"
+      />
+    </>
   );
 
   // MINIMIZED CALL BAR
   if (isMinimized) {
     return (
       <>
-        {persistentAudioElement}
+        {persistentMediaElements}
         <div
           onClick={unlockAudio}
           onTouchStart={unlockAudio}
           className="fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-[#121620]/95 border border-emerald-500/50 rounded-full px-4 py-2 shadow-2xl backdrop-blur-xl flex items-center gap-3 animate-in slide-in-from-top-4"
         >
-          <video ref={hiddenLocalVideoRef} autoPlay playsInline muted style={{ position: 'fixed', top: -9999, left: -9999, width: 1, height: 1, opacity: 0.01, pointerEvents: 'none' }} />
-          <video ref={remoteVideoRef} autoPlay playsInline muted style={{ position: 'fixed', top: -9999, left: -9999, width: 1, height: 1, opacity: 0.01, pointerEvents: 'none' }} />
+          <video ref={hiddenLocalVideoRef} autoPlay playsInline muted className="fixed bottom-0 right-0 w-2 h-2 opacity-[0.01] pointer-events-none" />
+          <video ref={remoteVideoRef} autoPlay playsInline muted className="fixed bottom-0 right-2 w-2 h-2 opacity-[0.01] pointer-events-none" />
 
           <div className="relative">
             <img src={contactAvatar} alt={contactName} className="w-8 h-8 rounded-full object-cover border border-emerald-400" />
@@ -1346,6 +2011,23 @@ export const CallModal: React.FC<CallModalProps> = ({
             <span>Ver</span>
           </button>
 
+          {pipSupported && (
+            <button
+              onClick={() => {
+                unlockAudio();
+                togglePictureInPicture();
+              }}
+              className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                isPiPActive
+                  ? 'bg-sky-500/30 text-sky-300 border border-sky-400/50'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+              title={isPiPActive ? 'Cerrar ventana flotante' : 'Ventana flotante sobre otras apps'}
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <button
             onClick={() => {
               unlockAudio();
@@ -1373,7 +2055,7 @@ export const CallModal: React.FC<CallModalProps> = ({
 
   return (
     <>
-      {persistentAudioElement}
+      {persistentMediaElements}
       <div
         onClick={unlockAudio}
         onTouchStart={unlockAudio}
@@ -1384,7 +2066,7 @@ export const CallModal: React.FC<CallModalProps> = ({
           autoPlay
           playsInline
           muted
-          style={{ position: 'fixed', top: -9999, left: -9999, width: 1, height: 1, opacity: 0.01, pointerEvents: 'none' }}
+          className="fixed bottom-0 right-0 w-2 h-2 opacity-[0.01] pointer-events-none"
         />
 
         {/* Audio Unlock Warning Banner if mobile browser requires a tap to output sound */}
@@ -1565,7 +2247,13 @@ export const CallModal: React.FC<CallModalProps> = ({
           </div>
         ) : (
           <div className="relative flex flex-col items-center py-6">
-            <video ref={remoteVideoRef} autoPlay playsInline muted className="hidden" />
+            <video
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className="fixed bottom-0 right-2 w-2 h-2 opacity-[0.01] pointer-events-none"
+            />
             {callStatus === 'calling' && (
               <div className="absolute -inset-8 rounded-full bg-blue-500/20 animate-ping" style={{ animationDuration: '2.5s' }} />
             )}
@@ -1584,7 +2272,7 @@ export const CallModal: React.FC<CallModalProps> = ({
       </div>
 
       {/* Controls Bar */}
-      <div className="sticky bottom-2 sm:bottom-4 flex items-center justify-center gap-4 sm:gap-6 bg-[#1c2028]/95 px-6 py-3 rounded-full border border-white/20 backdrop-blur-2xl shadow-2xl z-50 mt-auto shrink-0">
+      <div className="sticky bottom-2 sm:bottom-4 flex items-center justify-center gap-3 sm:gap-5 bg-[#1c2028]/95 px-5 sm:px-6 py-3 rounded-full border border-white/20 backdrop-blur-2xl shadow-2xl z-50 mt-auto shrink-0">
         <button
           onClick={() => {
             unlockAudio();
@@ -1632,6 +2320,23 @@ export const CallModal: React.FC<CallModalProps> = ({
         >
           {isVideoOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
         </button>
+
+        {pipSupported && (
+          <button
+            onClick={() => {
+              unlockAudio();
+              togglePictureInPicture();
+            }}
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+              isPiPActive
+                ? 'bg-sky-500/25 text-sky-300 border border-sky-400/50 shadow-lg shadow-sky-500/20'
+                : 'bg-[#262a33] text-sky-400 hover:bg-[#31353e] border border-sky-500/30'
+            }`}
+            title={isPiPActive ? 'Salir de ventana flotante' : 'Ventana flotante (ver llamada en otras apps)'}
+          >
+            <PictureInPicture2 className="w-5 h-5" />
+          </button>
+        )}
       </div>
       </div>
     </>

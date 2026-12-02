@@ -433,23 +433,60 @@ app.post("/api/push/test", async (req, res) => {
 
       if (kind === "call") {
         const testCallId = `test_call_${Date.now()}`;
-        return await sendWebPushBatch(
-          targetSubs,
-          {
-            type: "call",
-            callId: testCallId,
-            callerName: userName || "Llamada de Prueba PidgeX",
-            callerPhone: cleanPhone(userPhone),
-            callerAvatar: DEFAULT_PUSH_ICON,
-            icon: DEFAULT_PUSH_ICON,
-            isVideo: false,
-            isTest: true,
-            title: "📞 Llamada entrante de Prueba",
-            body: "Pantalla activa y vibración estilo WhatsApp. Toca Contestar o Rechazar.",
-            url: `/?autoAnswerCall=${testCallId}`,
-          },
-          { TTL: 45, urgency: "high", topic: "pidgex_test_call" }
-        );
+        const testRecord: ActiveCallServerRecord = {
+          callId: testCallId,
+          callerName: userName || "Llamada de Prueba PidgeX",
+          callerPhone: cleanPhone(userPhone),
+          callerAvatar: DEFAULT_PUSH_ICON,
+          receiverId: userId,
+          receiverPhone: cleanPhone(userPhone),
+          recipients: [{ id: userId, phone: cleanPhone(userPhone) }],
+          isVideo: false,
+          isGroup: false,
+          status: "ringing",
+          createdAt: Date.now(),
+        };
+        activeCallsServerMap.set(testCallId, testRecord);
+        stopBackgroundCallRingTimer(testCallId);
+
+        const buildTestPayload = (ringNumber: number) => ({
+          type: "call",
+          callId: testCallId,
+          callerName: userName || "Llamada de Prueba PidgeX",
+          callerPhone: cleanPhone(userPhone),
+          callerAvatar: DEFAULT_PUSH_ICON,
+          icon: DEFAULT_PUSH_ICON,
+          isVideo: false,
+          isTest: true,
+          ringNumber,
+          title: "📞 Llamada entrante de Prueba",
+          body: "Pantalla encendida y vibración continua estilo WhatsApp. Toca Contestar o Rechazar.",
+          url: `/?autoAnswerCall=${testCallId}`,
+        });
+
+        const sent = await sendWebPushBatch(targetSubs, buildTestPayload(1), {
+          TTL: 45,
+          urgency: "high",
+          topic: `tcall_${testCallId.slice(-8)}_1`,
+        });
+
+        let testPulse = 1;
+        const testTimer = setInterval(async () => {
+          const cur = activeCallsServerMap.get(testCallId);
+          if (!cur || cur.status !== "ringing" || testPulse >= 5) {
+            stopBackgroundCallRingTimer(testCallId);
+            return;
+          }
+          testPulse += 1;
+          await sendWebPushBatch(targetSubs, buildTestPayload(testPulse), {
+            TTL: 30,
+            urgency: "high",
+            topic: `tcall_${testCallId.slice(-8)}_${testPulse}`,
+          });
+        }, 3800);
+        activeCallRingTimers.set(testCallId, testTimer);
+
+        return sent;
       }
 
       return await sendWebPushBatch(
@@ -560,15 +597,16 @@ app.post("/api/calls/trigger", async (req, res) => {
     const delivered = await sendWebPushBatch(targetSubs, buildCallPayload(1), {
       TTL: 45,
       urgency: "high",
-      topic: `call_${callId.slice(-12)}`,
+      topic: `call_${callId.slice(-8)}_r1`,
     });
 
-    // Keep ringing in background like WhatsApp (re-pulse every 6.5s up to 4 extra pulses while status === 'ringing')
+    // Keep ringing continuously like WhatsApp: re-pulse high-urgency wake + vibration every 3.8s
+    // up to 10 pulses (~38s total) with distinct per-pulse topics so Android/iOS wake the screen each ring!
     if (targetSubs.length > 0) {
       let pulseCount = 1;
       const ringTimer = setInterval(async () => {
         const current = activeCallsServerMap.get(callId);
-        if (!current || current.status !== "ringing" || pulseCount >= 5) {
+        if (!current || current.status !== "ringing" || pulseCount >= 10) {
           stopBackgroundCallRingTimer(callId);
           return;
         }
@@ -581,9 +619,9 @@ app.post("/api/calls/trigger", async (req, res) => {
         await sendWebPushBatch(freshSubs, buildCallPayload(pulseCount), {
           TTL: 30,
           urgency: "high",
-          topic: `call_${callId.slice(-12)}`,
+          topic: `call_${callId.slice(-8)}_r${pulseCount}`,
         });
-      }, 6500);
+      }, 3800);
       activeCallRingTimers.set(callId, ringTimer);
     }
 
@@ -2887,6 +2925,15 @@ async function startServer() {
             role,
             senderId: currentUserId,
           }, ws);
+        } else if (data.type === 'ping') {
+          for (const rId of socketRooms) {
+            const room = realtimeRooms.get(rId);
+            const member = room?.users.get(getRoomMemberKey(rId));
+            if (member) member.lastActive = Date.now();
+          }
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          }
         }
       } catch (err) {
         console.error('WS parse error:', err);

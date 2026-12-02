@@ -1,8 +1,13 @@
 import { ringtoneManager } from './ringtoneAudio';
 import { UserProfile } from '../types';
 import { registerPushSubscription } from './pushManager';
+import { BackgroundWorkerTicker, createBackgroundWorkerTicker } from './callBackgroundEngine';
 
 const DEFAULT_NOTIF_ICON = '/assets/aistudio/Logo_de_PidgeX_5e3aa7b3.PNG';
+const WHATSAPP_CALL_VIBRATE_PATTERN = [850, 220, 850, 220, 850, 220, 850, 220, 850];
+
+let activeRingLoopCallId: string | null = null;
+let activeRingLoopTicker: BackgroundWorkerTicker | null = null;
 
 function safeNotifIcon(url?: string): string {
   if (!url || typeof url !== 'string') return DEFAULT_NOTIF_ICON;
@@ -48,9 +53,24 @@ export function isNotificationPermissionGranted(): boolean {
 }
 
 /**
+ * Stop any active client-side WhatsApp-style repeated call ringing/vibration loop
+ */
+export function stopNativeCallRingingLoop(callId?: string): void {
+  if (callId && activeRingLoopCallId && activeRingLoopCallId !== callId) {
+    return;
+  }
+  if (activeRingLoopTicker) {
+    activeRingLoopTicker.stop();
+    activeRingLoopTicker = null;
+  }
+  activeRingLoopCallId = null;
+}
+
+/**
  * Close any ringing OS call notifications (e.g., once answered, declined, or hung up)
  */
 export async function closeNativeCallNotification(callId?: string): Promise<void> {
+  stopNativeCallRingingLoop(callId);
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = await navigator.serviceWorker.getRegistration('/');
@@ -70,24 +90,29 @@ export async function closeNativeCallNotification(callId?: string): Promise<void
 
 /**
  * Trigger an OS Lockscreen & System Notification for an Incoming Call
- * Includes continuous WhatsApp-style vibration, screen wake-up, and Answer / Decline buttons.
+ * Includes intense WhatsApp-style multi-burst vibration, screen wake-up, and Answer / Decline buttons.
  */
 export async function sendNativeCallNotification(
   callerName: string,
   isVideo: boolean = false,
   avatarUrl?: string,
   callId?: string,
-  _user?: UserProfile
+  user?: UserProfile
 ) {
-  // 1. Hardware vibration - strong continuous pattern
-  if (typeof window !== 'undefined' && 'vibrate' in navigator) {
+  const shouldVibrate = !user || user.vibrateOnCall !== false;
+  const shouldWake = !user || user.wakeScreenOnCall !== false;
+
+  // 1. Hardware vibration - intense multi-burst pattern
+  if (shouldVibrate && typeof window !== 'undefined' && 'vibrate' in navigator) {
     try {
-      navigator.vibrate([1000, 350, 1000, 350, 1000, 350, 1200]);
+      navigator.vibrate(WHATSAPP_CALL_VIBRATE_PATTERN);
     } catch {}
   }
 
-  // 2. Keep screen awake (Screen Wake Lock)
-  ringtoneManager.requestScreenWakeLock();
+  // 2. Keep screen awake (Screen Wake Lock + NoSleep fallback)
+  if (shouldWake) {
+    ringtoneManager.requestScreenWakeLock();
+  }
 
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return;
@@ -100,6 +125,7 @@ export async function sendNativeCallNotification(
   const title = `📞 ${isVideo ? 'Videollamada' : 'Llamada'} entrante de ${callerName}`;
   const body = `Toca para contestar o rechazar en PidgeX.`;
   const resolvedIcon = safeNotifIcon(avatarUrl);
+  const callTag = `pidgex_call_${callId || 'live'}`;
   const callOptions: NotificationOptions & {
     vibrate?: number[];
     tag?: string;
@@ -111,8 +137,8 @@ export async function sendNativeCallNotification(
     body,
     icon: resolvedIcon,
     badge: DEFAULT_NOTIF_ICON,
-    vibrate: [1000, 350, 1000, 350, 1000, 350, 1200],
-    tag: `pidgex_call_${callId || 'live'}`,
+    vibrate: shouldVibrate ? WHATSAPP_CALL_VIBRATE_PATTERN : [],
+    tag: callTag,
     renotify: true,
     requireInteraction: true,
     silent: false,
@@ -134,6 +160,11 @@ export async function sendNativeCallNotification(
     if ('serviceWorker' in navigator) {
       const registration = await navigator.serviceWorker.ready;
       if (registration && registration.showNotification) {
+        // Close prior notification with this tag first so Android wakes the screen & vibrates again!
+        try {
+          const existing = await registration.getNotifications({ tag: callTag });
+          existing.forEach((n) => n.close());
+        } catch {}
         await registration.showNotification(title, callOptions);
         return;
       }
@@ -147,6 +178,40 @@ export async function sendNativeCallNotification(
   } catch (e) {
     console.warn('Native call notification error:', e);
   }
+}
+
+/**
+ * Starts a continuous WhatsApp-style incoming call alert loop:
+ * Repeatedly pulses the OS heads-up notification (waking the screen) & fires hardware vibration bursts
+ * every 4.2s via an unthrottled Web Worker timer for up to ~40 seconds until answered, declined, or ended.
+ */
+export function startNativeCallRingingLoop(
+  callerName: string,
+  isVideo: boolean = false,
+  avatarUrl?: string,
+  callId?: string,
+  user?: UserProfile
+) {
+  const effectiveCallId = callId || `live_${Date.now()}`;
+  stopNativeCallRingingLoop();
+  activeRingLoopCallId = effectiveCallId;
+
+  // Immediate first wake + vibration + OS notification
+  sendNativeCallNotification(callerName, isVideo, avatarUrl, effectiveCallId, user).catch(() => {});
+
+  let pulseCount = 1;
+  activeRingLoopTicker = createBackgroundWorkerTicker({
+    frameIntervalMs: 60000,
+    keepAliveIntervalMs: 4250,
+    onKeepAliveTick: () => {
+      if (activeRingLoopCallId !== effectiveCallId || pulseCount >= 10) {
+        stopNativeCallRingingLoop(effectiveCallId);
+        return;
+      }
+      pulseCount += 1;
+      sendNativeCallNotification(callerName, isVideo, avatarUrl, effectiveCallId, user).catch(() => {});
+    },
+  });
 }
 
 /**

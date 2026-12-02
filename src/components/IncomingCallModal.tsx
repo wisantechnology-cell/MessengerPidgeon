@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from 'react';
-import { Phone, PhoneOff, Video, Volume2, Vibrate, Sun } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Phone, PhoneOff, Video, Volume2, VolumeX } from 'lucide-react';
 import { UserProfile } from '../types';
-import { CALL_RINGTONE_OPTIONS, ringtoneManager } from '../utils/ringtoneAudio';
+import { ringtoneManager } from '../utils/ringtoneAudio';
+import { stopNativeCallRingingLoop } from '../utils/nativeNotifications';
 
 export interface IncomingCallData {
   id: string;
@@ -27,146 +28,175 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
   user,
   onAccept,
   onDecline,
-  isNightMode = true,
 }) => {
   const userRef = useRef<UserProfile | undefined>(user);
   userRef.current = user;
 
+  const [isSilenced, setIsSilenced] = useState(false);
+  const [wakeFlashActive, setWakeFlashActive] = useState(false);
+
   const activeCallId = call?.id;
   const activeRingtoneId = user?.callRingtoneId || 'pidgex_melody';
   const activeCustomUrl = user?.customCallRingtoneUrl || '';
+  const shouldWakeScreen = !user || user.wakeScreenOnCall !== false;
 
-  // Start custom/preset ringtone, device vibration, and screen wake lock keyed strictly by call.id
+  // Start ringtone, continuous WhatsApp-style hardware vibration, and screen wake lock per incoming call
   useEffect(() => {
     if (!activeCallId) return;
 
-    if (userRef.current) {
-      ringtoneManager.startIncomingCallAlert(userRef.current);
+    setIsSilenced(false);
+    ringtoneManager.startIncomingCallAlert(userRef.current);
+
+    let flashTimer: ReturnType<typeof setTimeout> | null = null;
+    if (!userRef.current || userRef.current.wakeScreenOnCall !== false) {
+      setWakeFlashActive(true);
+      flashTimer = setTimeout(() => setWakeFlashActive(false), 900);
     }
 
     return () => {
+      if (flashTimer) clearTimeout(flashTimer);
       ringtoneManager.stopIncomingCallAlert();
+      stopNativeCallRingingLoop(activeCallId);
     };
   }, [activeCallId, activeRingtoneId, activeCustomUrl]);
 
   if (!call) return null;
 
-  const shouldWakeScreen = !user || user.wakeScreenOnCall !== false;
-  const isVibrating = !user || user.vibrateOnCall !== false;
-  const presetOption = CALL_RINGTONE_OPTIONS.find((opt) => opt.id === user?.callRingtoneId);
-  const ringtoneName =
-    user?.callRingtoneId === 'custom'
-      ? (user.customCallRingtoneName || 'Audio personalizado')
-      : (presetOption?.name || 'Melodía PidgeX');
+  const handleToggleSilence = () => {
+    if (!isSilenced) {
+      ringtoneManager.silenceIncomingCallAlert();
+      stopNativeCallRingingLoop(call.id);
+      setIsSilenced(true);
+    } else {
+      ringtoneManager.startIncomingCallAlert(userRef.current);
+      setIsSilenced(false);
+    }
+  };
 
   return (
     <div
       onPointerDown={() => ringtoneManager.unlockAudioOnGesture()}
       onClick={() => ringtoneManager.unlockAudioOnGesture()}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-xl animate-in fade-in duration-200"
+      className="fixed inset-0 z-50 w-full h-full flex flex-col justify-between bg-[#09121a] text-white overflow-hidden select-none animate-in fade-in duration-200"
     >
-      {/* Visual Screen Wake & Flash Pulse: lights up the screen so device is visibly lit in dark */}
-      {shouldWakeScreen && (
-        <div className="fixed inset-0 pointer-events-none z-0">
-          <div className="absolute inset-0 bg-emerald-400/20 animate-pulse duration-700" />
+      {/* Blurred Caller Portrait Atmospheric Backdrop (WhatsApp-style depth) */}
+      {call.callerAvatar && (
+        <div
+          className="absolute inset-0 bg-cover bg-center scale-110 blur-3xl opacity-30 pointer-events-none"
+          style={{ backgroundImage: `url(${call.callerAvatar})` }}
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-b from-[#0b1922]/85 via-[#09121a]/80 to-[#060b10]/95 pointer-events-none" />
+
+      {/* Initial Screen Wake-Up Illumination Burst (visibly lights up the screen on call arrival) */}
+      {shouldWakeScreen && wakeFlashActive && (
+        <div className="fixed inset-0 bg-white/65 pointer-events-none z-40 transition-opacity duration-700 animate-pulse" />
+      )}
+
+      {/* Subtle Ambient Screen-On Breathing Glow */}
+      {shouldWakeScreen && !isSilenced && (
+        <div className="absolute inset-0 pointer-events-none z-0">
           <div
-            className="absolute inset-0 bg-gradient-to-b from-white/30 via-transparent to-emerald-400/20 animate-ping opacity-40"
-            style={{ animationDuration: '2.4s' }}
+            className="absolute top-1/4 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full bg-emerald-400/20 blur-3xl animate-pulse"
+            style={{ animationDuration: '1.6s' }}
           />
         </div>
       )}
 
-      <div
-        className={`w-full max-w-sm rounded-3xl p-6 border shadow-2xl flex flex-col items-center text-center relative z-10 overflow-hidden ${
-          isNightMode
-            ? 'bg-[#121620] border-emerald-500/30 text-white shadow-emerald-950/60'
-            : 'bg-white border-sky-300 text-slate-900 shadow-2xl'
-        }`}
-      >
-        {/* Ambient Ringing Glow */}
-        <div className="absolute -top-10 -right-10 w-44 h-44 bg-emerald-500/25 rounded-full blur-3xl pointer-events-none animate-pulse" />
-        <div className="absolute -bottom-10 -left-10 w-44 h-44 bg-blue-500/25 rounded-full blur-3xl pointer-events-none animate-pulse" />
-
-        {/* Status Badges */}
-        <div className="flex items-center gap-1.5 flex-wrap justify-center mb-3">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold uppercase tracking-wider animate-bounce">
-            {call.isVideo ? <Video className="w-3.5 h-3.5" /> : <Phone className="w-3.5 h-3.5" />}
-            <span>{call.isVideo ? 'Videollamada Entrante' : 'Llamada Entrante'}</span>
-          </div>
-
-          {isVibrating && (
-            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-400/30 text-[10px] font-bold">
-              <Vibrate className="w-3 h-3 animate-pulse" />
-              <span>Vibrando</span>
-            </div>
-          )}
-
-          {shouldWakeScreen && (
-            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30 text-[10px] font-bold">
-              <Sun className="w-3 h-3 animate-spin" style={{ animationDuration: '8s' }} />
-              <span>Pantalla Activa</span>
-            </div>
-          )}
+      {/* Top Section: Call Type + Caller Name */}
+      <div className="relative z-10 flex flex-col items-center text-center pt-14 sm:pt-16 px-6">
+        <div className="flex items-center gap-2 text-emerald-300/95 text-xs sm:text-sm font-semibold tracking-wide">
+          {call.isVideo ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
+          <span>
+            {call.isGroup
+              ? 'Llamada grupal de PidgeX'
+              : call.isVideo
+              ? 'Videollamada entrante de PidgeX'
+              : 'Llamada de voz de PidgeX'}
+          </span>
         </div>
 
-        {/* Caller Avatar with Pulse Rings */}
-        <div className="relative my-4 flex items-center justify-center">
-          <div
-            className="absolute -inset-4 rounded-full border-2 border-emerald-400/40 animate-ping pointer-events-none"
-            style={{ animationDuration: '2s' }}
-          />
-          <div className="absolute -inset-2 rounded-full border-2 border-emerald-400/60 animate-pulse pointer-events-none" />
+        <h2 className="mt-3 text-3xl sm:text-4xl font-extrabold tracking-tight text-white max-w-md truncate">
+          {call.callerName}
+        </h2>
 
-          <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-emerald-500 shadow-2xl relative z-10 bg-slate-800">
+        {call.callerPhone && (
+          <p className="mt-1 text-sm text-white/65 font-mono">{call.callerPhone}</p>
+        )}
+      </div>
+
+      {/* Center Section: Large Caller Portrait with Vibration-Synced Sonar Ripples */}
+      <div className="relative z-10 flex flex-col items-center justify-center my-auto px-6">
+        <div className="relative flex items-center justify-center">
+          {!isSilenced && (
+            <>
+              <div
+                className="absolute -inset-8 rounded-full border-2 border-emerald-400/35 animate-ping pointer-events-none"
+                style={{ animationDuration: '1.35s' }}
+              />
+              <div
+                className="absolute -inset-4 rounded-full border-2 border-emerald-400/60 animate-ping pointer-events-none"
+                style={{ animationDuration: '1.85s' }}
+              />
+            </>
+          )}
+
+          <div className="w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden border-4 border-emerald-400/90 shadow-2xl shadow-emerald-950/80 relative z-10 bg-slate-800">
             {call.callerAvatar ? (
-              <img src={call.callerAvatar} alt={call.callerName} className="w-full h-full object-cover" />
+              <img
+                src={call.callerAvatar}
+                alt={call.callerName}
+                className="w-full h-full object-cover"
+              />
             ) : (
-              <div className="w-full h-full flex items-center justify-center text-3xl font-black text-white bg-gradient-to-tr from-blue-600 to-emerald-500">
+              <div className="w-full h-full flex items-center justify-center text-5xl font-black text-white bg-gradient-to-tr from-blue-600 to-emerald-500">
                 {call.callerName.charAt(0).toUpperCase()}
               </div>
             )}
           </div>
         </div>
 
-        {/* Caller Details */}
-        <h3 className="text-xl font-black tracking-tight mt-1 text-white">{call.callerName}</h3>
-        {call.callerPhone && (
-          <p className="text-xs text-emerald-400 font-mono mt-0.5">{call.callerPhone}</p>
-        )}
-
-        <div className="flex items-center gap-1.5 mt-2 px-3 py-1 rounded-xl bg-black/30 border border-white/10 text-[11px] text-gray-300">
-          <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span className="truncate">Tono: {ringtoneName}</span>
-        </div>
-
-        <p className="text-xs text-gray-400 mt-2">
-          {call.isVideo
-            ? 'Videollamada en vivo en PidgeX...'
-            : 'Llamada de voz en tiempo real...'}
+        <p className="mt-8 text-sm text-white/75 font-medium">
+          {isSilenced ? 'Tono silenciado' : 'Sonando...'}
         </p>
+      </div>
 
-        {/* Accept / Decline Buttons */}
-        <div className="flex items-center justify-center gap-10 mt-7 w-full">
+      {/* Bottom Section: WhatsApp-Style Thumb-Reach Decline / Silence / Answer Controls */}
+      <div className="relative z-10 w-full max-w-md mx-auto px-8 pb-12 sm:pb-16 flex flex-col items-center gap-6">
+        <button
+          type="button"
+          onClick={handleToggleSilence}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/10 hover:bg-white/15 active:scale-95 text-white/90 text-xs font-semibold transition cursor-pointer backdrop-blur-md"
+        >
+          {isSilenced ? <VolumeX className="w-4 h-4 text-amber-300" /> : <Volume2 className="w-4 h-4 text-emerald-300" />}
+          <span>{isSilenced ? 'Reactivar tono y vibración' : 'Silenciar'}</span>
+        </button>
+
+        <div className="w-full flex items-center justify-between px-4 sm:px-8">
           {/* Decline Button */}
-          <div className="flex flex-col items-center gap-1.5">
+          <div className="flex flex-col items-center gap-2.5">
             <button
+              type="button"
               onClick={() => {
                 ringtoneManager.stopIncomingCallAlert();
+                stopNativeCallRingingLoop(call.id);
                 onDecline(call);
               }}
-              className="w-16 h-16 rounded-full bg-red-600 hover:bg-red-500 active:scale-95 text-white flex items-center justify-center shadow-lg shadow-red-950/60 transition-all cursor-pointer group"
+              className="w-[68px] h-[68px] sm:w-[74px] sm:h-[74px] rounded-full bg-red-600 hover:bg-red-500 active:scale-95 text-white flex items-center justify-center shadow-xl shadow-red-950/70 transition-all cursor-pointer"
               title="Rechazar llamada"
             >
-              <PhoneOff className="w-7 h-7 group-hover:scale-110 transition-transform" />
+              <PhoneOff className="w-7 h-7 sm:w-8 sm:h-8" />
             </button>
-            <span className="text-[11px] font-bold text-red-400">Rechazar</span>
+            <span className="text-xs font-semibold text-white/85">Rechazar</span>
           </div>
 
           {/* Accept Button */}
-          <div className="flex flex-col items-center gap-1.5">
+          <div className="flex flex-col items-center gap-2.5">
             <button
+              type="button"
               onClick={() => {
                 ringtoneManager.stopIncomingCallAlert();
+                stopNativeCallRingingLoop(call.id);
                 try {
                   const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
                   if (AudioCtx) {
@@ -176,16 +206,16 @@ export const IncomingCallModal: React.FC<IncomingCallModalProps> = ({
                 } catch {}
                 onAccept(call);
               }}
-              className="w-16 h-16 rounded-full bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white flex items-center justify-center shadow-lg shadow-emerald-950/60 transition-all cursor-pointer animate-bounce group"
+              className="w-[68px] h-[68px] sm:w-[74px] sm:h-[74px] rounded-full bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-white flex items-center justify-center shadow-xl shadow-emerald-950/70 transition-all cursor-pointer animate-bounce"
               title="Contestar llamada"
             >
               {call.isVideo ? (
-                <Video className="w-7 h-7 group-hover:scale-110 transition-transform" />
+                <Video className="w-7 h-7 sm:w-8 sm:h-8" />
               ) : (
-                <Phone className="w-7 h-7 group-hover:scale-110 transition-transform" />
+                <Phone className="w-7 h-7 sm:w-8 sm:h-8" />
               )}
             </button>
-            <span className="text-[11px] font-bold text-emerald-400">Contestar</span>
+            <span className="text-xs font-semibold text-emerald-300">Contestar</span>
           </div>
         </div>
       </div>

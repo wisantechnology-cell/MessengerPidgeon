@@ -71,7 +71,8 @@ import { FlyingBirdLoader } from './components/FlyingBirdLoader';
 import { BirdNotificationToast, BirdNotification } from './components/BirdNotificationToast';
 import { AccountOnboardingView, AccountRegistrationPayload } from './components/AccountOnboardingView';
 import {
-  sendNativeCallNotification,
+  startNativeCallRingingLoop,
+  stopNativeCallRingingLoop,
   sendNativeMessageNotification,
   closeNativeCallNotification,
 } from './utils/nativeNotifications';
@@ -926,7 +927,7 @@ export default function App() {
 
         if (foundCall) {
           if (!incomingCallRef.current || incomingCallRef.current.id !== foundCall.id) {
-            sendNativeCallNotification(
+            startNativeCallRingingLoop(
               foundCall.callerName,
               foundCall.isVideo,
               foundCall.callerAvatar,
@@ -940,6 +941,8 @@ export default function App() {
           currentIncomingStatus !== null &&
           currentIncomingStatus !== 'ringing'
         ) {
+          stopNativeCallRingingLoop(currentIncomingId);
+          closeNativeCallNotification(currentIncomingId).catch(() => {});
           setIncomingCallData(null);
         }
       },
@@ -1626,7 +1629,7 @@ export default function App() {
               isVideo: Boolean(payload.isVideo),
               chatId: payload.chatId || roomId,
             };
-            sendNativeCallNotification(
+            startNativeCallRingingLoop(
               callData.callerName,
               callData.isVideo,
               callData.callerAvatar,
@@ -2244,7 +2247,7 @@ export default function App() {
           activeCallSessionRef.current?.callId !== call.id &&
           incomingCallRef.current?.id !== call.id
         ) {
-          setIncomingCallData({
+          const incomingPayload: IncomingCallData = {
             id: call.id,
             callerId: call.callerId || '',
             callerName: call.callerName || 'Contacto PidgeX',
@@ -2253,7 +2256,15 @@ export default function App() {
             isVideo: Boolean(call.isVideo),
             isGroup: Boolean(call.isGroup),
             chatId: call.chatId || '',
-          });
+          };
+          startNativeCallRingingLoop(
+            incomingPayload.callerName,
+            incomingPayload.isVideo,
+            incomingPayload.callerAvatar,
+            incomingPayload.id,
+            userRef.current
+          );
+          setIncomingCallData(incomingPayload);
         }
       } else if (type === 'ANSWER_CALL' || type === 'OPEN_OR_ANSWER_CALL') {
         const targetCallId = callId || call?.id || incomingCallRef.current?.id;
@@ -2287,6 +2298,14 @@ export default function App() {
       } else if (type === 'OPEN_CHAT' && chatId) {
         setActiveTab('chats');
         setActiveChatId(chatId);
+      } else if (type === 'RETURN_TO_CALL') {
+        if (activeCallSessionRef.current) {
+          setIsCallMinimized(false);
+        }
+      } else if (type === 'HANGUP_ONGOING_CALL') {
+        if (activeCallSessionRef.current && (!callId || activeCallSessionRef.current.callId === callId)) {
+          handleCloseActiveCall();
+        }
       }
     };
 

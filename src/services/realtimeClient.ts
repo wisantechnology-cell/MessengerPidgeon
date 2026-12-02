@@ -29,6 +29,37 @@ class RealtimeClient {
   private activeCallRooms: Set<string> = new Set<string>();
   private pendingCallSignals: { callId: string; signal: any }[] = [];
   private isExplicitlyClosed: boolean = false;
+  private lifecycleBound: boolean = false;
+
+  constructor() {
+    this.bindLifecycleReconnect();
+  }
+
+  private bindLifecycleReconnect() {
+    if (typeof window === 'undefined' || this.lifecycleBound) return;
+    this.lifecycleBound = true;
+
+    const recoverSocket = () => {
+      if (this.isExplicitlyClosed) return;
+      if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+        if (this.currentUser || this.activeCallRooms.size > 0) {
+          this.ensureConnected();
+        }
+      } else if (this.ws.readyState === WebSocket.OPEN && this.activeCallRooms.size > 0) {
+        this.sendPing();
+        this.activeCallRooms.forEach((cId) => this.sendJoinRoomPayload(`call_${cId}`));
+      }
+    };
+
+    window.addEventListener('online', recoverSocket);
+    window.addEventListener('focus', recoverSocket);
+    window.addEventListener('pageshow', recoverSocket);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || this.activeCallRooms.size > 0) {
+        recoverSocket();
+      }
+    });
+  }
 
   public setCallbacks(cbs: RealtimeCallback) {
     this.callbacks = { ...this.callbacks, ...cbs };
@@ -135,6 +166,8 @@ class RealtimeClient {
             this.callbacks.onCallFrame?.(data.callId, data.frame, data.role, data.senderId);
           } else if (data.type === 'call_audio') {
             this.callbacks.onCallAudio?.(data.callId, data.audio, data.role, data.senderId);
+          } else if (data.type === 'pong') {
+            // Keep-alive heartbeat acknowledged
           }
         } catch (e) {
           console.error('Error parsing WS message:', e);
@@ -145,9 +178,10 @@ class RealtimeClient {
         this.callbacks.onStatusChange?.(false);
         if (!this.isExplicitlyClosed) {
           clearTimeout(this.reconnectTimer);
+          const delay = this.activeCallRooms.size > 0 ? 500 : 2500;
           this.reconnectTimer = setTimeout(() => {
             this.initWebSocket();
-          }, 3000);
+          }, delay);
         }
       };
 
@@ -293,6 +327,16 @@ class RealtimeClient {
     this.activeCallRooms.add(callId);
     this.ensureConnected();
     this.sendJoinRoomPayload(roomId);
+  }
+
+  public sendPing() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(JSON.stringify({ type: 'ping', ts: Date.now() }));
+      } catch {}
+    } else if (this.activeCallRooms.size > 0 && !this.isExplicitlyClosed) {
+      this.ensureConnected();
+    }
   }
 
   public leaveCallRoom(callId: string) {

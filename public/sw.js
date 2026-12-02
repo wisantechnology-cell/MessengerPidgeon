@@ -1,5 +1,5 @@
 // PidgeX Progressive Web App Service Worker with WhatsApp-Style Push Calls & Native OS Sound Notifications
-const CACHE_NAME = 'pidgex-pwa-v8';
+const CACHE_NAME = 'pidgex-pwa-v9';
 const DEFAULT_ICON = '/assets/aistudio/Logo_de_PidgeX_5e3aa7b3.PNG';
 
 self.addEventListener('install', () => {
@@ -159,13 +159,22 @@ self.addEventListener('push', (event) => {
         }
 
         const callTag = data.callId ? `pidgex_call_${data.callId}` : 'incoming_call';
+
+        // Close any previous notification for this call first so Android/Samsung/Xiaomi
+        // treats every ring pulse as a brand-new heads-up alert that wakes the screen & vibrates again!
+        try {
+          const prior = await self.registration.getNotifications({ tag: callTag });
+          prior.forEach((n) => n.close());
+        } catch {}
+
         await self.registration.showNotification(
           data.title || `📞 Llamada de ${data.callerName || 'PidgeX'}`,
           {
             body: data.body || 'Llamada entrante en PidgeX • Toca para contestar',
             icon: iconUrl,
             badge: DEFAULT_ICON,
-            vibrate: [1000, 350, 1000, 350, 1000, 350, 1200],
+            // Intense WhatsApp-style 5-burst vibration per push pulse (repeats on every ring pulse!)
+            vibrate: [850, 220, 850, 220, 850, 220, 850, 220, 850],
             tag: callTag,
             renotify: true,
             requireInteraction: true,
@@ -175,6 +184,7 @@ self.addEventListener('push', (event) => {
               url: data.url || `/?autoAnswerCall=${encodeURIComponent(data.callId || '')}`,
               callId: data.callId,
               type: 'call',
+              ringNumber: data.ringNumber || 1,
               call: {
                 id: data.callId || '',
                 callerId: data.callerId || '',
@@ -272,6 +282,24 @@ self.addEventListener('notificationclick', (event) => {
         return;
       }
 
+      // Hang up active ongoing call from notification bar
+      if (action === 'hangup') {
+        if (notificationData.callId) {
+          fetch('/api/calls/end', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ callId: notificationData.callId, status: 'ended' }),
+          }).catch(() => {});
+        }
+        for (const client of clientList) {
+          client.postMessage({
+            type: 'HANGUP_ONGOING_CALL',
+            callId: notificationData.callId,
+          });
+        }
+        return;
+      }
+
       if (action === 'answer' && !targetUrl.includes('answer=true')) {
         targetUrl += (targetUrl.includes('?') ? '&' : '?') + 'answer=true';
       }
@@ -279,7 +307,12 @@ self.addEventListener('notificationclick', (event) => {
       // Focus existing PidgeX window if open
       for (const client of clientList) {
         if (client.url && 'focus' in client) {
-          if (notificationData.type === 'call' && notificationData.callId) {
+          if (notificationData.type === 'ongoing_call') {
+            client.postMessage({
+              type: 'RETURN_TO_CALL',
+              callId: notificationData.callId,
+            });
+          } else if (notificationData.type === 'call' && notificationData.callId) {
             client.postMessage({
               type: 'OPEN_OR_ANSWER_CALL',
               callId: notificationData.callId,

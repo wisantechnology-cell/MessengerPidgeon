@@ -1,5 +1,6 @@
 // Sound, Ringtone, Vibration and Screen Wake Manager for PidgeX
 import { UserProfile } from '../types';
+import { BackgroundWorkerTicker, createBackgroundWorkerTicker } from './callBackgroundEngine';
 
 export interface RingtoneOption {
   id: string;
@@ -38,8 +39,12 @@ class RingtoneAudioManager {
   private activeCallAudio: HTMLAudioElement | null = null;
   private previewAudio: HTMLAudioElement | null = null;
   private callRingInterval: any = null;
-  private callVibrateInterval: any = null;
+  private callVibrateTicker: BackgroundWorkerTicker | null = null;
   private wakeLockSentinel: any = null;
+  private wakeVideoEl: HTMLVideoElement | null = null;
+  private wakeStream: MediaStream | null = null;
+  private wakeVisibilityHandler: (() => void) | null = null;
+  private keepScreenAwakeWanted: boolean = false;
   private audioCtx: AudioContext | null = null;
   private isCallRinging: boolean = false;
   private pendingCallAudioRetry: boolean = false;
@@ -112,29 +117,33 @@ class RingtoneAudioManager {
     return this.audioCtx;
   }
 
-  // --- VIBRATION CONTROLS ---
+  // --- VIBRATION CONTROLS (WhatsApp-style repeated continuous vibration bursts) ---
   startCallVibration() {
     if (typeof window === 'undefined' || !('vibrate' in navigator)) return;
     this.stopCallVibration();
 
-    // WhatsApp-style continuous strong call vibration
-    const vibratePattern = [900, 350, 900, 350, 900, 350];
-    try {
-      navigator.vibrate(vibratePattern);
-      this.callVibrateInterval = setInterval(() => {
-        try {
-          navigator.vibrate(vibratePattern);
-        } catch {}
-      }, 3800);
-    } catch (e) {
-      console.warn('Vibration not permitted or unsupported:', e);
-    }
+    // Intense WhatsApp-style 4-burst vibration cycle (~4.06s), repeated continuously via Web Worker
+    const vibratePattern = [850, 220, 850, 220, 850, 220, 850];
+    const pulse = () => {
+      try {
+        navigator.vibrate(vibratePattern);
+      } catch {}
+    };
+
+    pulse();
+    this.callVibrateTicker = createBackgroundWorkerTicker({
+      frameIntervalMs: 60000,
+      keepAliveIntervalMs: 4250,
+      onKeepAliveTick: () => {
+        pulse();
+      },
+    });
   }
 
   stopCallVibration() {
-    if (this.callVibrateInterval) {
-      clearInterval(this.callVibrateInterval);
-      this.callVibrateInterval = null;
+    if (this.callVibrateTicker) {
+      this.callVibrateTicker.stop();
+      this.callVibrateTicker = null;
     }
     if (typeof window !== 'undefined' && 'vibrate' in navigator) {
       try {
@@ -152,23 +161,99 @@ class RingtoneAudioManager {
     }
   }
 
-  // --- SCREEN WAKE LOCK ("Prender celular / Pantalla") ---
-  async requestScreenWakeLock() {
-    if (typeof window === 'undefined' || !('wakeLock' in navigator)) return;
+  // --- SCREEN WAKE LOCK ("Prender celular / Pantalla encendida" + NoSleep fallback) ---
+  private startNoSleepFallback() {
+    if (typeof document === 'undefined' || this.wakeVideoEl) return;
     try {
-      if (!this.wakeLockSentinel) {
-        this.wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
-        this.wakeLockSentinel.addEventListener('release', () => {
-          this.wakeLockSentinel = null;
-        });
+      const canvas = document.createElement('canvas');
+      canvas.width = 2;
+      canvas.height = 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, 2, 2);
       }
-    } catch (e) {
-      // Screen Wake Lock can fail if low battery or tab in background
-      console.warn('Screen WakeLock error:', e);
+      if (typeof (canvas as any).captureStream !== 'function') return;
+      const stream: MediaStream = (canvas as any).captureStream(1);
+      const vid = document.createElement('video');
+      vid.muted = true;
+      vid.loop = true;
+      vid.autoplay = true;
+      (vid as any).playsInline = true;
+      vid.setAttribute('playsinline', 'true');
+      vid.srcObject = stream;
+      vid.style.position = 'fixed';
+      vid.style.bottom = '0px';
+      vid.style.right = '0px';
+      vid.style.width = '2px';
+      vid.style.height = '2px';
+      vid.style.opacity = '0.01';
+      vid.style.pointerEvents = 'none';
+      document.body.appendChild(vid);
+      vid.play().catch(() => {});
+      this.wakeStream = stream;
+      this.wakeVideoEl = vid;
+    } catch {}
+  }
+
+  private stopNoSleepFallback() {
+    try {
+      if (this.wakeStream) {
+        this.wakeStream.getTracks().forEach((t) => t.stop());
+        this.wakeStream = null;
+      }
+      if (this.wakeVideoEl) {
+        this.wakeVideoEl.pause();
+        this.wakeVideoEl.srcObject = null;
+        this.wakeVideoEl.remove();
+        this.wakeVideoEl = null;
+      }
+    } catch {}
+  }
+
+  async requestScreenWakeLock() {
+    if (typeof window === 'undefined') return;
+    this.keepScreenAwakeWanted = true;
+
+    // 1. Lightweight NoSleep fallback for iOS Safari / Android browsers where WakeLock isn't active
+    this.startNoSleepFallback();
+
+    // 2. Native Screen Wake Lock API (with auto-reacquire if OS momentarily hides tab)
+    if (!('wakeLock' in navigator)) return;
+
+    const acquire = async () => {
+      if (!this.keepScreenAwakeWanted) return;
+      try {
+        if (!this.wakeLockSentinel) {
+          this.wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
+          this.wakeLockSentinel.addEventListener('release', () => {
+            this.wakeLockSentinel = null;
+          });
+        }
+      } catch {
+        // Screen Wake Lock can fail if low battery or tab is currently hidden
+      }
+    };
+
+    if (!this.wakeVisibilityHandler && typeof document !== 'undefined') {
+      this.wakeVisibilityHandler = () => {
+        if (!document.hidden && this.keepScreenAwakeWanted) {
+          acquire();
+        }
+      };
+      document.addEventListener('visibilitychange', this.wakeVisibilityHandler);
     }
+
+    await acquire();
   }
 
   releaseScreenWakeLock() {
+    this.keepScreenAwakeWanted = false;
+    this.stopNoSleepFallback();
+    if (this.wakeVisibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.wakeVisibilityHandler);
+      this.wakeVisibilityHandler = null;
+    }
     try {
       if (this.wakeLockSentinel) {
         this.wakeLockSentinel.release().catch(() => {});
@@ -383,17 +468,21 @@ class RingtoneAudioManager {
     }
   }
 
-  // --- START INCOMING CALL ALERT (Ringtone + Vibration + Screen Wake Lock) ---
-  startIncomingCallAlert(user: UserProfile) {
+  // --- START INCOMING CALL ALERT (Ringtone + Continuous Vibration + Screen Wake Lock) ---
+  startIncomingCallAlert(user?: UserProfile) {
     this.stopIncomingCallAlert();
     this.stopPreview();
     this.isCallRinging = true;
 
-    // 1. Screen Wake Lock (keep screen awake & on)
-    this.requestScreenWakeLock();
+    // 1. Screen Wake Lock (keep screen awake & brightly lit like WhatsApp)
+    if (!user || user.wakeScreenOnCall !== false) {
+      this.requestScreenWakeLock();
+    }
 
-    // 2. Vibration
-    this.startCallVibration();
+    // 2. Continuous multi-burst hardware vibration
+    if (!user || user.vibrateOnCall !== false) {
+      this.startCallVibration();
+    }
 
     // 3. Audio Ringtone
     const selectedTone = user?.callRingtoneId || 'pidgex_melody';
@@ -468,12 +557,12 @@ class RingtoneAudioManager {
     }
   }
 
-  stopIncomingCallAlert() {
+  // Silence ringtone & vibration without releasing screen wake lock or rejecting the call
+  silenceIncomingCallAlert() {
     this.isCallRinging = false;
     this.pendingCallAudioRetry = false;
     this.pendingSynthTone = null;
     this.stopCallVibration();
-    this.releaseScreenWakeLock();
 
     if (this.callRingInterval) {
       clearInterval(this.callRingInterval);
@@ -489,6 +578,11 @@ class RingtoneAudioManager {
       } catch {}
       this.activeCallAudio = null;
     }
+  }
+
+  stopIncomingCallAlert() {
+    this.silenceIncomingCallAlert();
+    this.releaseScreenWakeLock();
   }
 
   // --- PLAY INCOMING MESSAGE ALERT (Vibration + Screen Wake + Selected Tone or Phone's System Sound) ---
