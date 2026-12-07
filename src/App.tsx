@@ -14,7 +14,18 @@ import {
   ChatPersonalityTheme,
   EmotionalMode,
   TimeCapsuleData,
+  GlobalAnnouncement,
+  MaintenanceState,
 } from './types';
+import {
+  X,
+  Megaphone,
+  AlertTriangle,
+  PartyPopper,
+  ShieldAlert,
+  Wrench,
+  LogOut,
+} from 'lucide-react';
 import {
   auth,
   db,
@@ -86,6 +97,7 @@ import {
 } from './utils/localUserRegistry';
 import { registerPushSubscription } from './utils/pushManager';
 import { unlockCallAudio } from './utils/callAudioBridge';
+import { SecretAdminModal } from './components/SecretAdminModal';
 
 export { getCleanPhone, phonesMatch };
 
@@ -128,10 +140,12 @@ const buildCompactUserForFirestore = (u: UserProfile): Record<string, any> => {
     phone: normalizedPhone,
     phoneClean,
     avatarUrl: sanitizeAvatarForFirestore(u.avatarUrl, u.name || 'Usuario PidgeX'),
-    status: u.status || 'online',
+    status: u.stealthGhostMode ? 'offline' : u.status || 'online',
     wallpaperId: u.wallpaperId || 'wp_default',
     nightMode: Boolean(u.nightMode),
     accountCreated: Boolean(u.accountCreated),
+    isVerified: Boolean(u.isVerified),
+    stealthGhostMode: Boolean(u.stealthGhostMode),
     updatedAt: Date.now(),
   };
   if (u.customWallpaperUrl && u.customWallpaperUrl.length <= 120000) {
@@ -557,6 +571,39 @@ export default function App() {
   const sessionSignedOutRef = useRef<boolean>(false);
   const [inAppNotification, setInAppNotification] = useState<BirdNotification | null>(null);
 
+  // Secret admin & live global system state (strictly in-memory, never persisted in localStorage)
+  const [isSecretAdmin, setIsSecretAdmin] = useState<boolean>(false);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [isSecretAdminModalOpen, setIsSecretAdminModalOpen] = useState<boolean>(false);
+  const [globalAnnouncement, setGlobalAnnouncement] = useState<GlobalAnnouncement | null>(null);
+  const [dismissedAnnouncementId, setDismissedAnnouncementId] = useState<string | null>(null);
+  const [maintenanceMode, setMaintenanceMode] = useState<MaintenanceState>({
+    enabled: false,
+    message: '',
+    updatedAt: 0,
+  });
+  const [banLockout, setBanLockout] = useState<{ reason: string } | null>(null);
+  const [activeGlobalEffect, setActiveGlobalEffect] = useState<{
+    id: number;
+    effect: 'confetti' | 'hearts' | 'fireworks' | 'stars';
+    label?: string;
+  } | null>(null);
+  const effectTimerRef = useRef<number | null>(null);
+
+  const triggerLocalGlobalEffect = useCallback(
+    (effect: 'confetti' | 'hearts' | 'fireworks' | 'stars', label?: string) => {
+      if (effectTimerRef.current) {
+        window.clearTimeout(effectTimerRef.current);
+      }
+      setActiveGlobalEffect({ id: Date.now(), effect, label });
+      effectTimerRef.current = window.setTimeout(() => {
+        setActiveGlobalEffect(null);
+        effectTimerRef.current = null;
+      }, 4500);
+    },
+    []
+  );
+
   const notifyIncomingMessage = useCallback(
     (opts: {
       title: string;
@@ -611,13 +658,15 @@ export default function App() {
   // Sync user profile changes to Firestore and local cross-tab registry
   useEffect(() => {
     if (!user || !isAccountRegistered) return;
-    broadcastUserPresence(user);
+    if (!user.stealthGhostMode) {
+      broadcastUserPresence(user);
+    }
     const unsubPresence = initPresenceListener();
 
     if (user.id && user.phone) {
       try {
-        const userRef = doc(db, 'users', user.id);
-        setDoc(userRef, buildCompactUserForFirestore(user), { merge: true }).catch(() => {});
+        const userRefDoc = doc(db, 'users', user.id);
+        setDoc(userRefDoc, buildCompactUserForFirestore(user), { merge: true }).catch(() => {});
       } catch (e) {
         console.warn('Error saving user to Firestore:', e);
       }
@@ -625,6 +674,159 @@ export default function App() {
 
     return () => unsubPresence();
   }, [user, isAccountRegistered]);
+
+  // Silent server-side verification for privileged session on boot / user change
+  useEffect(() => {
+    if (!isAccountRegistered || !user?.id || user.id === 'user_me') {
+      setIsSecretAdmin(false);
+      setAdminToken(null);
+      setIsSecretAdminModalOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    const syncPrivilegeStatus = async () => {
+      try {
+        const res = await fetch(
+          `/api/auth/privilege-status?userId=${encodeURIComponent(user.id)}`,
+          { credentials: 'same-origin' }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (!cancelled && data?.elevated && typeof data?.token === 'string') {
+            setIsSecretAdmin(true);
+            setAdminToken(data.token);
+            return;
+          }
+        }
+      } catch {
+        // silent fallback
+      }
+
+      // If session cookie is absent (e.g. already-logged-in account), verify silently against server
+      try {
+        const credSnap = await getDoc(doc(db, 'accountCredentials', user.id));
+        const storedPassword = credSnap.exists() ? credSnap.data()?.password : null;
+        if (!cancelled && typeof storedPassword === 'string' && storedPassword.length > 0) {
+          const verifyRes = await fetch('/api/auth/verify-privilege', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'pidgex',
+            },
+            body: JSON.stringify({ userId: user.id, password: storedPassword }),
+          });
+          if (verifyRes.ok) {
+            const verifyData = await verifyRes.json();
+            if (!cancelled && verifyData?.elevated && typeof verifyData?.token === 'string') {
+              setIsSecretAdmin(true);
+              setAdminToken(verifyData.token);
+              return;
+            }
+          }
+        }
+      } catch {
+        // silent fallback
+      }
+
+      if (!cancelled) {
+        setIsSecretAdmin((prev) => (prev ? prev : false));
+      }
+    };
+
+    syncPrivilegeStatus();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAccountRegistered, user.id]);
+
+  // Hydrate public system state (announcements, maintenance, bans) & subscribe to real-time WS events
+  useEffect(() => {
+    let cancelled = false;
+    const uid = user?.id && user.id !== 'user_me' ? user.id : '';
+
+    const loadPublicState = async () => {
+      try {
+        const queryStr = uid ? `?userId=${encodeURIComponent(uid)}` : '';
+        const res = await fetch(`/api/system/public-state${queryStr}`, {
+          credentials: 'same-origin',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (cancelled) return;
+        setGlobalAnnouncement(data.globalAnnouncement || null);
+        if (data.maintenanceMode) {
+          setMaintenanceMode(data.maintenanceMode);
+        }
+        if (data.banInfo) {
+          setBanLockout({ reason: data.banInfo.reason || 'Tu cuenta fue suspendida por moderación.' });
+        } else {
+          setBanLockout(null);
+        }
+        if (uid && data.verifiedUsers && typeof data.verifiedUsers[uid] === 'boolean') {
+          setUser((prev) =>
+            prev.id === uid && Boolean(prev.isVerified) !== Boolean(data.verifiedUsers[uid])
+              ? { ...prev, isVerified: Boolean(data.verifiedUsers[uid]) }
+              : prev
+          );
+        }
+      } catch {
+        // ignore network errors
+      }
+    };
+
+    loadPublicState();
+
+    const unsubSystem = realtimeClient.subscribeSystemEvents((evt: any) => {
+      if (!evt || typeof evt !== 'object') return;
+      if (evt.type === 'system_state') {
+        setGlobalAnnouncement(evt.globalAnnouncement || null);
+        if (evt.maintenanceMode) {
+          setMaintenanceMode(evt.maintenanceMode);
+        }
+        const currentUid = userRef.current?.id;
+        if (currentUid && evt.verifiedUsers && typeof evt.verifiedUsers[currentUid] === 'boolean') {
+          setUser((prev) =>
+            prev.id === currentUid && Boolean(prev.isVerified) !== Boolean(evt.verifiedUsers[currentUid])
+              ? { ...prev, isVerified: Boolean(evt.verifiedUsers[currentUid]) }
+              : prev
+          );
+        }
+      } else if (evt.type === 'global_effect') {
+        const validEffects = ['confetti', 'hearts', 'fireworks', 'stars'] as const;
+        const eff = validEffects.includes(evt.effect) ? evt.effect : 'confetti';
+        triggerLocalGlobalEffect(eff, typeof evt.label === 'string' ? evt.label : undefined);
+      } else if (evt.type === 'user_banned') {
+        const currentUid = userRef.current?.id;
+        if (currentUid && evt.userId === currentUid) {
+          if (evt.banned) {
+            setBanLockout({ reason: evt.reason || 'Tu cuenta fue suspendida por moderación.' });
+          } else {
+            setBanLockout(null);
+          }
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubSystem();
+    };
+  }, [user.id, triggerLocalGlobalEffect]);
+
+  // Secret keyboard shortcut (Ctrl+Shift+A) — ONLY registered when session is server-verified
+  useEffect(() => {
+    if (!isSecretAdmin) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setIsSecretAdminModalOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isSecretAdmin]);
 
   const saveAccountSnapshotLocal = (targetId: string, snapshotUser: UserProfile, snapshotChats: Chat[]) => {
     try {
@@ -687,6 +889,14 @@ export default function App() {
       `user_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
     sessionTokenRef.current = payload.sessionToken || null;
+    if (payload.elevatedToken) {
+      setIsSecretAdmin(true);
+      setAdminToken(payload.elevatedToken);
+    } else {
+      setIsSecretAdmin(false);
+      setAdminToken(null);
+      setIsSecretAdminModalOpen(false);
+    }
 
     const wasSignedOut = sessionSignedOutRef.current;
     sessionSignedOutRef.current = false;
@@ -765,6 +975,14 @@ export default function App() {
 
     sessionTokenRef.current = payload.sessionToken || null;
     sessionSignedOutRef.current = false;
+    if (payload.elevatedToken) {
+      setIsSecretAdmin(true);
+      setAdminToken(payload.elevatedToken);
+    } else {
+      setIsSecretAdmin(false);
+      setAdminToken(null);
+      setIsSecretAdminModalOpen(false);
+    }
 
     let cloudData: Partial<UserProfile> = {};
     let cloudState: { user?: Partial<UserProfile>; chats?: Chat[] } | null = null;
@@ -2366,6 +2584,10 @@ export default function App() {
 
     sessionTokenRef.current = null;
     sessionSignedOutRef.current = true;
+    setIsSecretAdmin(false);
+    setAdminToken(null);
+    setIsSecretAdminModalOpen(false);
+    setBanLockout(null);
     try {
       localStorage.removeItem('pidgex_account_completed_v1');
     } catch {
@@ -2387,6 +2609,10 @@ export default function App() {
     const deletedPhone = userRef.current?.phone;
     const token = sessionTokenRef.current;
     sessionTokenRef.current = null;
+    setIsSecretAdmin(false);
+    setAdminToken(null);
+    setIsSecretAdminModalOpen(false);
+    setBanLockout(null);
     unregisterKnownUser(deletedId, deletedPhone);
 
     try {
@@ -4774,6 +5000,135 @@ export default function App() {
         )}
       </div>
 
+      {/* Live Global Announcement Banner */}
+      {isAccountRegistered &&
+        globalAnnouncement &&
+        globalAnnouncement.id !== dismissedAnnouncementId && (
+          <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[95] w-[calc(100%-1.5rem)] max-w-xl animate-in slide-in-from-top-4 duration-300">
+            <div
+              className={`rounded-2xl px-4 py-3 shadow-2xl border backdrop-blur-xl flex items-start gap-3 ${
+                globalAnnouncement.level === 'alert'
+                  ? 'bg-red-950/92 border-red-500/40 text-red-50'
+                  : globalAnnouncement.level === 'celebration'
+                  ? 'bg-amber-950/92 border-amber-400/45 text-amber-50'
+                  : 'bg-[#0f172a]/92 border-sky-400/40 text-sky-50'
+              }`}
+            >
+              <div className="mt-0.5 shrink-0">
+                {globalAnnouncement.level === 'alert' ? (
+                  <AlertTriangle className="w-5 h-5 text-red-400" />
+                ) : globalAnnouncement.level === 'celebration' ? (
+                  <PartyPopper className="w-5 h-5 text-amber-400" />
+                ) : (
+                  <Megaphone className="w-5 h-5 text-sky-400" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-[11px] font-extrabold uppercase tracking-wider opacity-80 leading-snug">
+                  {globalAnnouncement.authorName || 'Aviso del Sistema'}
+                </p>
+                <p className="text-xs font-medium mt-0.5 leading-relaxed break-words">
+                  {globalAnnouncement.text}
+                </p>
+              </div>
+              <button
+                onClick={() => setDismissedAnnouncementId(globalAnnouncement.id)}
+                className="p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                aria-label="Cerrar anuncio"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Live Global Visual Effect Overlay */}
+      {activeGlobalEffect && (
+        <div
+          key={activeGlobalEffect.id}
+          className="fixed inset-0 z-[94] pointer-events-none overflow-hidden select-none"
+        >
+          {Array.from({ length: 28 }).map((_, idx) => {
+            const symbol =
+              activeGlobalEffect.effect === 'hearts'
+                ? ['❤️', '💖', '💕', '💘'][idx % 4]
+                : activeGlobalEffect.effect === 'fireworks'
+                ? ['🎆', '🎇', '✨', '💥'][idx % 4]
+                : activeGlobalEffect.effect === 'stars'
+                ? ['⭐', '🌟', '✨', '💫'][idx % 4]
+                : ['🎉', '🎊', '✨', '🎈'][idx % 4];
+            const leftPct = (idx * 3.6 + (idx % 3) * 1.4) % 98;
+            const delayMs = (idx % 7) * 180;
+            const topStart = 8 + (idx % 5) * 16;
+            return (
+              <span
+                key={idx}
+                className="absolute text-2xl sm:text-3xl animate-bounce drop-shadow-lg"
+                style={{
+                  left: `${leftPct}%`,
+                  top: `${topStart}%`,
+                  animationDelay: `${delayMs}ms`,
+                  animationDuration: `${1.1 + (idx % 4) * 0.25}s`,
+                }}
+              >
+                {symbol}
+              </span>
+            );
+          })}
+          {activeGlobalEffect.label && (
+            <div className="absolute top-20 left-1/2 -translate-x-1/2 px-5 py-2.5 rounded-2xl bg-black/75 border border-amber-400/40 text-amber-200 text-sm font-bold shadow-2xl backdrop-blur-md">
+              {activeGlobalEffect.label}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Suspended Account Lockout Overlay (never blocks secret admin) */}
+      {isAccountRegistered && banLockout && !isSecretAdmin && (
+        <div className="fixed inset-0 z-[98] bg-[#090c12]/95 backdrop-blur-xl flex items-center justify-center p-6">
+          <div className="max-w-sm w-full rounded-3xl bg-[#141822] border border-red-500/35 p-6 text-center text-white shadow-2xl flex flex-col items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-red-500/20 border border-red-500/35 flex items-center justify-center text-red-400">
+              <ShieldAlert className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-extrabold">Cuenta suspendida</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">{banLockout.reason}</p>
+            </div>
+            <button
+              onClick={handleSignOutSession}
+              className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Cambiar de cuenta</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Maintenance Mode Overlay (secret admin retains full unrestricted access) */}
+      {isAccountRegistered && maintenanceMode.enabled && !isSecretAdmin && !banLockout && (
+        <div className="fixed inset-0 z-[97] bg-[#0b101b]/95 backdrop-blur-xl flex items-center justify-center p-6">
+          <div className="max-w-sm w-full rounded-3xl bg-[#141a26] border border-amber-500/35 p-6 text-center text-white shadow-2xl flex flex-col items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-400">
+              <Wrench className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="text-lg font-extrabold">PidgeX en mantenimiento</h2>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {maintenanceMode.message || 'Estamos realizando mejoras en el sistema. Vuelve en unos minutos.'}
+              </p>
+            </div>
+            <button
+              onClick={handleSignOutSession}
+              className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Cerrar sesión</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main App Content Container */}
       {!isAccountRegistered ? (
         <AccountOnboardingView
@@ -4986,6 +5341,7 @@ export default function App() {
                   isNightMode={isNightMode}
                   onToggleNightMode={handleToggleNightMode}
                   onStartChatWithSeller={handleStartChatWithSeller}
+                  canModerateAll={isSecretAdmin}
                 />
               </div>
             )}
@@ -5067,6 +5423,7 @@ export default function App() {
                   onOpenTour={() => setIsTourOpen(true)}
                   onOpenInstallModal={() => setIsInstallModalOpen(true)}
                   onSelectWallpaper={(wpId, customUrl) => handleSelectWallpaper(wpId, customUrl)}
+                  onOpenSecretVault={isSecretAdmin ? () => setIsSecretAdminModalOpen(true) : undefined}
                 />
               </div>
             )}
@@ -5229,6 +5586,22 @@ export default function App() {
           }}
           isNightMode={isNightMode}
         />
+
+        {/* Secret Admin Command Center — ONLY mounted when server-verified */}
+        {isSecretAdmin && (
+          <SecretAdminModal
+            isOpen={isSecretAdminModalOpen}
+            onClose={() => setIsSecretAdminModalOpen(false)}
+            adminToken={adminToken}
+            currentUser={user}
+            onUpdateCurrentUser={handleUpdateUser}
+            onSystemStateSynced={(state) => {
+              setGlobalAnnouncement(state.globalAnnouncement);
+              setMaintenanceMode(state.maintenanceMode);
+            }}
+            onTriggerLocalEffect={triggerLocalGlobalEffect}
+          />
+        )}
       </div>
       )}
     </div>

@@ -2497,6 +2497,195 @@ function clearSessionCookie(req: express.Request, res: express.Response) {
   });
 }
 
+// ============================================================================
+// Secret Privileged Account Verification & System Controls (Server-Side Only)
+// ============================================================================
+const ADMIN_COOKIE_NAME = "pidgex_priv_session";
+const ADMIN_STATE_FILE = path.join(MEDIA_CACHE_DIR, "admin_system_state.json");
+const ADMIN_DEFAULT_SALT = "0e956eb3ef99b1e33c05c53bef96d7c5";
+const ADMIN_DEFAULT_HASH =
+  "c64e1ac2c2f06f1375d878fb7a76e4033d9165bbd1301c91851d339bdb94f370854fbdec8c8376ad25e2dd770cb82902c7acb8a6440a6302c3285d960795918c";
+
+interface GlobalAnnouncementRecord {
+  id: string;
+  text: string;
+  level: "info" | "alert" | "celebration";
+  authorName: string;
+  createdAt: number;
+}
+
+interface BannedUserRecord {
+  userId: string;
+  name?: string;
+  phone?: string;
+  reason: string;
+  bannedAt: number;
+}
+
+interface AdminSystemState {
+  globalAnnouncement: GlobalAnnouncementRecord | null;
+  maintenanceMode: {
+    enabled: boolean;
+    message: string;
+    updatedAt: number;
+  };
+  bannedUsers: Record<string, BannedUserRecord>;
+  verifiedUsers: Record<string, boolean>;
+}
+
+let adminSystemState: AdminSystemState = {
+  globalAnnouncement: null,
+  maintenanceMode: {
+    enabled: false,
+    message: "PidgeX está en mantenimiento breve. Vuelve en unos minutos.",
+    updatedAt: 0,
+  },
+  bannedUsers: {},
+  verifiedUsers: {},
+};
+
+function loadAdminSystemState() {
+  try {
+    if (fs.existsSync(ADMIN_STATE_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(ADMIN_STATE_FILE, "utf-8"));
+      if (parsed && typeof parsed === "object") {
+        adminSystemState = {
+          globalAnnouncement: parsed.globalAnnouncement || null,
+          maintenanceMode: parsed.maintenanceMode || adminSystemState.maintenanceMode,
+          bannedUsers: parsed.bannedUsers && typeof parsed.bannedUsers === "object" ? parsed.bannedUsers : {},
+          verifiedUsers: parsed.verifiedUsers && typeof parsed.verifiedUsers === "object" ? parsed.verifiedUsers : {},
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("Could not load admin system state:", err);
+  }
+}
+
+function saveAdminSystemState() {
+  try {
+    const tmpFile = `${ADMIN_STATE_FILE}.tmp`;
+    fs.writeFileSync(tmpFile, JSON.stringify(adminSystemState, null, 2), "utf-8");
+    fs.renameSync(tmpFile, ADMIN_STATE_FILE);
+  } catch (err) {
+    console.warn("Could not save admin system state:", err);
+  }
+}
+
+loadAdminSystemState();
+
+function isSecretAdminPassword(candidate: string): boolean {
+  if (typeof candidate !== "string" || candidate.length === 0 || candidate.length > 128) {
+    return false;
+  }
+  const envOverride = (process.env.ADMIN_SECRET_PASSWORD || "").trim();
+  if (envOverride.length > 0) {
+    const a = Buffer.from(candidate, "utf-8");
+    const b = Buffer.from(envOverride, "utf-8");
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+  return verifyPasswordScrypt(candidate, ADMIN_DEFAULT_SALT, ADMIN_DEFAULT_HASH);
+}
+
+function signAdminToken(userId: string): string {
+  const payload = Buffer.from(JSON.stringify({ uid: userId, priv: 1, iat: Date.now() })).toString("base64url");
+  const sig = crypto.createHmac("sha256", SESSION_SECRET).update(`priv:${payload}`).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminRawToken(token: string): string | null {
+  if (!token) return null;
+  const parts = token.trim().split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac("sha256", SESSION_SECRET).update(`priv:${payload}`).digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8"));
+    return typeof parsed?.uid === "string" && parsed?.priv === 1 ? parsed.uid : null;
+  } catch {
+    return null;
+  }
+}
+
+function setAdminCookie(req: express.Request, res: express.Response, token: string) {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    "Path=/",
+    `Max-Age=${30 * 24 * 60 * 60}`,
+    "HttpOnly",
+  ];
+  if (isHttps) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function clearAdminCookie(req: express.Request, res: express.Response) {
+  const isHttps = isHttpsRequest(req);
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=`,
+    "Path=/",
+    "Max-Age=0",
+    "HttpOnly",
+  ];
+  if (isHttps) {
+    parts.push("Secure", "SameSite=None", "Partitioned");
+  } else {
+    parts.push("SameSite=Lax");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function isSameOriginOrCustomHeader(req: express.Request): boolean {
+  if (req.headers["x-requested-with"] === "pidgex") return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const expectedHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").toLowerCase();
+  try {
+    return new URL(origin).host.toLowerCase() === expectedHost;
+  } catch {
+    return false;
+  }
+}
+
+function verifyAdminFromRequest(req: express.Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    const uid = verifyAdminRawToken(authHeader.slice(7));
+    if (uid) return uid;
+  }
+  const cookieToken = readCookieValue(req.headers.cookie, ADMIN_COOKIE_NAME);
+  if (cookieToken) {
+    const method = req.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD" && !isSameOriginOrCustomHeader(req)) {
+      return null;
+    }
+    return verifyAdminRawToken(cookieToken);
+  }
+  return null;
+}
+
+function broadcastAllWsClients(payload: Record<string, any>) {
+  if (!globalWss) return;
+  const serialized = JSON.stringify(payload);
+  globalWss.clients.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) {
+      try {
+        client.send(serialized);
+      } catch {}
+    }
+  });
+}
+
 function sanitizePublicAccount(acc: StoredAuthAccount) {
   return {
     userId: acc.userId,
@@ -2676,7 +2865,265 @@ app.post('/api/auth/login', (req, res) => {
 
 app.post('/api/auth/logout', (req, res) => {
   clearSessionCookie(req, res);
+  clearAdminCookie(req, res);
   return res.json({ ok: true });
+});
+
+// Stealth privilege check on account creation / login (zero exposure to client bundle)
+app.post('/api/auth/verify-privilege', (req, res) => {
+  try {
+    const { userId, password } = req.body || {};
+    if (typeof userId !== 'string' || !userId.trim() || userId.length > 128 || typeof password !== 'string') {
+      return res.json({ ok: true, elevated: false });
+    }
+    const cleanUid = userId.trim();
+    if (isSecretAdminPassword(password)) {
+      const token = signAdminToken(cleanUid);
+      setAdminCookie(req, res, token);
+      return res.json({ ok: true, elevated: true, token });
+    }
+    return res.json({ ok: true, elevated: false });
+  } catch {
+    return res.json({ ok: true, elevated: false });
+  }
+});
+
+app.get('/api/auth/privilege-status', (req, res) => {
+  const uid = verifyAdminFromRequest(req);
+  const requestedUid = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+  if (!uid || (requestedUid && uid !== requestedUid)) {
+    return res.json({ ok: true, elevated: false });
+  }
+  return res.json({
+    ok: true,
+    elevated: true,
+    token: signAdminToken(uid),
+  });
+});
+
+app.get('/api/system/public-state', (req, res) => {
+  const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+  const banInfo = userId && adminSystemState.bannedUsers[userId] ? adminSystemState.bannedUsers[userId] : null;
+  return res.json({
+    globalAnnouncement: adminSystemState.globalAnnouncement,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    verifiedUsers: adminSystemState.verifiedUsers,
+    banInfo,
+  });
+});
+
+// Protected Secret Admin Control Routes
+app.get('/api/admin/overview', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+
+  let onlineSockets = 0;
+  if (globalWss) {
+    globalWss.clients.forEach((c) => {
+      if (c.readyState === WebSocket.OPEN) onlineSockets += 1;
+    });
+  }
+
+  return res.json({
+    ok: true,
+    stats: {
+      onlineSockets,
+      activeRooms: realtimeRooms.size,
+      activeCalls: activeCallsServerMap.size,
+      pushDevices: pushSubscriptions.size,
+      serverAccounts: authAccountsById.size,
+      bannedCount: Object.keys(adminSystemState.bannedUsers).length,
+      verifiedCount: Object.values(adminSystemState.verifiedUsers).filter(Boolean).length,
+    },
+    globalAnnouncement: adminSystemState.globalAnnouncement,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    bannedUsers: Object.values(adminSystemState.bannedUsers),
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
+});
+
+app.post('/api/admin/broadcast', async (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  const { text, level = 'info', authorName = 'PidgeX', sendPush = false } = req.body || {};
+  if (typeof text !== 'string' || !text.trim()) {
+    return res.status(400).json({ error: 'Escribe un mensaje para el anuncio global.' });
+  }
+  const safeLevel: 'info' | 'alert' | 'celebration' =
+    level === 'alert' || level === 'celebration' ? level : 'info';
+
+  const record: GlobalAnnouncementRecord = {
+    id: `ann_${Date.now()}`,
+    text: text.trim().slice(0, 280),
+    level: safeLevel,
+    authorName: typeof authorName === 'string' && authorName.trim() ? authorName.trim().slice(0, 60) : 'PidgeX',
+    createdAt: Date.now(),
+  };
+
+  adminSystemState.globalAnnouncement = record;
+  saveAdminSystemState();
+
+  broadcastAllWsClients({
+    type: 'system_state',
+    globalAnnouncement: adminSystemState.globalAnnouncement,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
+
+  let pushSent = 0;
+  if (sendPush && pushSubscriptions.size > 0) {
+    try {
+      pushSent = await sendWebPushBatch(
+        Array.from(pushSubscriptions.values()),
+        {
+          type: 'message',
+          title: `📢 Aviso oficial de PidgeX`,
+          body: record.text,
+          icon: DEFAULT_PUSH_ICON,
+          url: '/',
+          forceShow: true,
+        },
+        { TTL: 3600, urgency: 'high' }
+      );
+    } catch {}
+  }
+
+  return res.json({ ok: true, announcement: record, pushSent });
+});
+
+app.delete('/api/admin/broadcast', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  adminSystemState.globalAnnouncement = null;
+  saveAdminSystemState();
+  broadcastAllWsClients({
+    type: 'system_state',
+    globalAnnouncement: null,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
+  return res.json({ ok: true });
+});
+
+app.post('/api/admin/effect', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  const { effect = 'confetti', label = '' } = req.body || {};
+  const allowed = ['confetti', 'hearts', 'fireworks', 'stars'];
+  const safeEffect = allowed.includes(effect) ? effect : 'confetti';
+
+  broadcastAllWsClients({
+    type: 'global_effect',
+    effect: safeEffect,
+    label: typeof label === 'string' ? label.trim().slice(0, 80) : '',
+    triggeredAt: Date.now(),
+  });
+  return res.json({ ok: true, effect: safeEffect });
+});
+
+app.post('/api/admin/maintenance', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  const { enabled, message } = req.body || {};
+  adminSystemState.maintenanceMode = {
+    enabled: Boolean(enabled),
+    message:
+      typeof message === 'string' && message.trim()
+        ? message.trim().slice(0, 220)
+        : 'PidgeX está en mantenimiento breve. Vuelve en unos minutos.',
+    updatedAt: Date.now(),
+  };
+  saveAdminSystemState();
+  broadcastAllWsClients({
+    type: 'system_state',
+    globalAnnouncement: adminSystemState.globalAnnouncement,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
+  return res.json({ ok: true, maintenanceMode: adminSystemState.maintenanceMode });
+});
+
+app.post('/api/admin/ban', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  const { userId, banned, reason, name, phone } = req.body || {};
+  if (typeof userId !== 'string' || !userId.trim() || userId.length > 128) {
+    return res.status(400).json({ error: 'ID de usuario inválido.' });
+  }
+  const targetId = userId.trim();
+  if (targetId === adminUid) {
+    return res.status(400).json({ error: 'No puedes suspender tu propia cuenta.' });
+  }
+
+  if (banned) {
+    adminSystemState.bannedUsers[targetId] = {
+      userId: targetId,
+      name: typeof name === 'string' ? name.slice(0, 80) : undefined,
+      phone: typeof phone === 'string' ? phone.slice(0, 30) : undefined,
+      reason:
+        typeof reason === 'string' && reason.trim()
+          ? reason.trim().slice(0, 180)
+          : 'Cuenta suspendida por incumplir las normas de PidgeX.',
+      bannedAt: Date.now(),
+    };
+  } else {
+    delete adminSystemState.bannedUsers[targetId];
+  }
+  saveAdminSystemState();
+
+  broadcastAllWsClients({
+    type: 'user_banned',
+    userId: targetId,
+    banned: Boolean(banned),
+    reason: adminSystemState.bannedUsers[targetId]?.reason || '',
+  });
+
+  return res.json({
+    ok: true,
+    bannedUsers: Object.values(adminSystemState.bannedUsers),
+  });
+});
+
+app.post('/api/admin/verify-user', (req, res) => {
+  const adminUid = verifyAdminFromRequest(req);
+  if (!adminUid) {
+    return res.status(403).json({ error: 'Acceso no autorizado.' });
+  }
+  const { userId, verified } = req.body || {};
+  if (typeof userId !== 'string' || !userId.trim() || userId.length > 128) {
+    return res.status(400).json({ error: 'ID de usuario inválido.' });
+  }
+  const targetId = userId.trim();
+  if (verified) {
+    adminSystemState.verifiedUsers[targetId] = true;
+  } else {
+    delete adminSystemState.verifiedUsers[targetId];
+  }
+  saveAdminSystemState();
+
+  broadcastAllWsClients({
+    type: 'system_state',
+    globalAnnouncement: adminSystemState.globalAnnouncement,
+    maintenanceMode: adminSystemState.maintenanceMode,
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
+
+  return res.json({
+    ok: true,
+    verifiedUsers: adminSystemState.verifiedUsers,
+  });
 });
 
 app.get('/api/auth/state', (req, res) => {
@@ -2750,6 +3197,7 @@ app.delete('/api/auth/account', (req, res) => {
   saveAuthAccounts();
   deleteAccountState(uid);
   clearSessionCookie(req, res);
+  clearAdminCookie(req, res);
   return res.json({ ok: true });
 });
 

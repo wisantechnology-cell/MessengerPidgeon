@@ -51,6 +51,7 @@ export interface AccountRegistrationPayload {
   phone: string;
   avatarUrl: string;
   sessionToken?: string;
+  elevatedToken?: string;
   savedState?: AccountSavedState | null;
 }
 
@@ -321,6 +322,17 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
         }
       } catch {}
 
+      let elevatedToken: string | undefined;
+      try {
+        const privRes = await postAuthJson('/api/auth/verify-privilege', {
+          userId,
+          password: existingPassword,
+        });
+        if (privRes.ok && privRes.data?.elevated && typeof privRes.data?.token === 'string') {
+          elevatedToken = privRes.data.token;
+        }
+      } catch {}
+
       await onCompleteExisting({
         userId,
         name: userProfile?.name || credData.name || 'Usuario PidgeX',
@@ -328,6 +340,7 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
         bio: userProfile?.bio || credData.bio || 'Disponible en PidgeX',
         phone: userProfile?.phone || credData.phone || '',
         avatarUrl: userProfile?.avatarUrl || credData.avatarUrl || PRESET_AVATARS[0].url,
+        elevatedToken,
         savedState: savedState || null,
       });
     } catch (err: any) {
@@ -479,6 +492,17 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
 
       await setDoc(doc(db, 'users', userId), newUserProfile, { merge: true });
 
+      let elevatedToken: string | undefined;
+      try {
+        const privRes = await postAuthJson('/api/auth/verify-privilege', {
+          userId,
+          password,
+        });
+        if (privRes.ok && privRes.data?.elevated && typeof privRes.data?.token === 'string') {
+          elevatedToken = privRes.data.token;
+        }
+      } catch {}
+
       await onCompleteCreate({
         userId,
         name: newUserProfile.name,
@@ -486,6 +510,7 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
         bio: newUserProfile.bio,
         phone: newUserProfile.phone,
         avatarUrl: newUserProfile.avatarUrl,
+        elevatedToken,
         savedState: null,
       });
     } catch (err: any) {

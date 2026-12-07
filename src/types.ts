@@ -99,6 +99,8 @@ export interface UserProfile {
   customStickerPacks?: CustomStickerPack[];
   achievements?: string[];
   gamePoints?: number;
+  isVerified?: boolean;
+  stealthGhostMode?: boolean;
   pendingFriendRequests?: {
     id: string;
     name: string;
@@ -109,6 +111,20 @@ export interface UserProfile {
     category?: any;
     timestamp: string;
   }[];
+}
+
+export interface GlobalAnnouncement {
+  id: string;
+  text: string;
+  level: 'info' | 'alert' | 'celebration';
+  authorName: string;
+  createdAt: number;
+}
+
+export interface MaintenanceState {
+  enabled: boolean;
+  message: string;
+  updatedAt: number;
 }
 
 export type MessageType =

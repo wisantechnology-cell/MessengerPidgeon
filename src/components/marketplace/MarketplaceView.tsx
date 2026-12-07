@@ -74,6 +74,7 @@ interface MarketplaceViewProps {
   isNightMode?: boolean;
   onToggleNightMode?: () => void;
   onStartChatWithSeller: (product: MarketplaceProduct, initialMessage: string) => void;
+  canModerateAll?: boolean;
 }
 
 const CATEGORIES: { id: MarketplaceCategory; label: string; icon: React.ReactNode }[] = [
@@ -94,6 +95,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   isNightMode = false,
   onToggleNightMode,
   onStartChatWithSeller,
+  canModerateAll = false,
 }) => {
   const [products, setProducts] = useState<MarketplaceProduct[]>(() => {
     try {
@@ -127,6 +129,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
   // Helper to determine if current user owns a listing (never match on display name since names can repeat)
   const isUserOwner = (item: MarketplaceProduct) => {
+    if (canModerateAll) return true;
     return (
       (Boolean(user.id) && item.sellerId === user.id) ||
       item.sellerId === 'current_user' ||

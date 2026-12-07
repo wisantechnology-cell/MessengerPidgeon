@@ -73,6 +73,7 @@ interface SettingsProfileViewProps {
   onOpenTour?: () => void;
   onOpenInstallModal?: () => void;
   onSelectWallpaper?: (id: string, customUrl?: string) => void;
+  onOpenSecretVault?: () => void;
 }
 
 export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
@@ -88,6 +89,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
   onOpenTour,
   onOpenInstallModal,
   onSelectWallpaper,
+  onOpenSecretVault,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'device' | 'sounds' | 'account'>('profile');
   const [name, setName] = useState<string>(user.name || 'USUARIO NUEVO');
@@ -1535,6 +1537,29 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
                 </button>
               )}
             </div>
+
+            {onOpenSecretVault && (
+              <section className="rounded-2xl bg-gradient-to-r from-[#14171f] via-[#1b1f2b] to-[#231d12] border border-amber-500/35 p-4 flex items-center justify-between mt-1 shadow-lg shadow-amber-950/20">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/30 flex items-center justify-center text-amber-400 shrink-0">
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div className="flex flex-col gap-0.5 min-w-0">
+                    <span className="text-xs font-bold text-amber-200 tracking-wide">Bóveda de Control</span>
+                    <span className="text-[11px] text-amber-100/65 truncate">
+                      Acceso privado del sistema · Ctrl+Shift+A
+                    </span>
+                  </div>
+                </div>
+                <button
+                  onClick={onOpenSecretVault}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold cursor-pointer flex items-center gap-1.5 transition-colors shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Abrir</span>
+                </button>
+              </section>
+            )}
 
             {onSignOut && (
               <section

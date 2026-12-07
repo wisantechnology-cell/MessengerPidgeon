@@ -25,6 +25,7 @@ class RealtimeClient {
   private currentUser: UserProfile | null = null;
   private callbacks: RealtimeCallback = {};
   private gameListeners = new Set<(roomId: string, event: any) => void>();
+  private systemListeners = new Set<(event: any) => void>();
   private reconnectTimer: any = null;
   private activeCallRooms: Set<string> = new Set<string>();
   private pendingCallSignals: { callId: string; signal: any }[] = [];
@@ -69,6 +70,13 @@ class RealtimeClient {
     this.gameListeners.add(fn);
     return () => {
       this.gameListeners.delete(fn);
+    };
+  }
+
+  public subscribeSystemEvents(fn: (event: any) => void): () => void {
+    this.systemListeners.add(fn);
+    return () => {
+      this.systemListeners.delete(fn);
     };
   }
 
@@ -168,6 +176,12 @@ class RealtimeClient {
             this.callbacks.onCallAudio?.(data.callId, data.audio, data.role, data.senderId);
           } else if (data.type === 'pong') {
             // Keep-alive heartbeat acknowledged
+          } else if (
+            data.type === 'system_state' ||
+            data.type === 'global_effect' ||
+            data.type === 'user_banned'
+          ) {
+            this.systemListeners.forEach((fn) => fn(data));
           }
         } catch (e) {
           console.error('Error parsing WS message:', e);
