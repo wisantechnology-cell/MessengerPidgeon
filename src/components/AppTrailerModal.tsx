@@ -2,14 +2,12 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { domToCanvas } from 'modern-screenshot';
 import {
   X,
-  Play,
-  Pause,
-  RotateCcw,
   Volume2,
   VolumeX,
   Download,
   CheckCircle2,
   Loader2,
+  Share2,
 } from 'lucide-react';
 import { TrailerAudioEngine, TrailerSfxType } from '../utils/trailerAudioEngine';
 
@@ -33,7 +31,7 @@ interface TrailerStep {
   sfx?: TrailerSfxType;
 }
 
-// 100% REAL PidgeX walkthrough — clicks the actual live buttons, real games, real news, real store, real settings
+// 100% REAL PidgeX walkthrough — operates the actual live app buttons, real games, real news, real store, real settings
 const TRAILER_SCRIPT: TrailerStep[] = [
   // 0:00 – 0:11: Real ChatsListView & Nuevo Grupo
   { atSec: 0.1, label: 'Inicio y Chats', action: 'resetChats' },
@@ -95,12 +93,22 @@ function formatTime(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function isIosDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
 function pickSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
   if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: '', ext: 'webm' };
+    return { mimeType: '', ext: 'mp4' };
   }
+  // Prefer MP4 first so mobile devices (iOS/Android) save cleanly into Photos Gallery & Files
   const candidates: { mimeType: string; ext: 'mp4' | 'webm' }[] = [
     { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1', ext: 'mp4' },
     { mimeType: 'video/mp4', ext: 'mp4' },
     { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
@@ -187,7 +195,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   const isPlayingRef = useRef<boolean>(false);
   const executedStepsRef = useRef<Set<number>>(new Set());
 
-  // Live smooth mouse cursor coordinates (in viewport CSS pixels)
+  // Live smooth mouse cursor coordinates (viewport pixels)
   const cursorPosRef = useRef<{ x: number; y: number }>({ x: 320, y: 240 });
   const cursorStartRef = useRef<{ x: number; y: number; t: number }>({ x: 320, y: 240, t: 0 });
   const cursorTargetRef = useRef<{ x: number; y: number; arriveAt: number }>({
@@ -197,7 +205,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   });
   const lastClickAtRef = useRef<number>(-10);
 
-  // Offscreen real-DOM video recording state
+  // Automatic real-DOM background video recording (captures automatically from 0:00 while playing!)
   const recordCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const latestDomFrameRef = useRef<HTMLCanvasElement | null>(null);
   const isCapturingDomRef = useRef<boolean>(false);
@@ -205,15 +213,19 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   const recordedChunksRef = useRef<Blob[]>([]);
   const isRecordingRef = useRef<boolean>(false);
   const recordingCancelledRef = useRef<boolean>(false);
+  const autoSaveOnFinishRef = useRef<boolean>(false);
+  const readyBlobRef = useRef<Blob | null>(null);
 
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [currentLabel, setCurrentLabel] = useState<string>('Inicio y Chats');
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [autoSaveQueued, setAutoSaveQueued] = useState<boolean>(false);
   const [downloadReadyUrl, setDownloadReadyUrl] = useState<string | null>(null);
-  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('webm');
-  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('mp4');
+  const [downloadMime, setDownloadMime] = useState<string>('video/mp4');
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [canNativeShareFile, setCanNativeShareFile] = useState<boolean>(false);
   const [cursorUi, setCursorUi] = useState<{ x: number; y: number; clicking: boolean; ripple: number }>({
     x: 320,
     y: 240,
@@ -228,14 +240,52 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     return audioEngineRef.current;
   }, []);
 
-  const triggerBlobDownload = useCallback((url: string, ext: 'mp4' | 'webm') => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `PidgeX-Trailer-Real-1m30s.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-  }, []);
+  const saveVideoToDevice = useCallback(
+    async (
+      blob: Blob,
+      url: string,
+      ext: 'mp4' | 'webm',
+      mime: string,
+      preferGalleryShare: boolean
+    ) => {
+      const filename = `PidgeX-Trailer-1m30s.${ext}`;
+      const file = new File([blob], filename, { type: mime || blob.type || 'video/mp4' });
+
+      // On iOS (or when user explicitly taps Gallery Share), use the native OS Share/Save-to-Photos sheet
+      const shouldUseShare =
+        (preferGalleryShare || isIosDevice()) &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof navigator.canShare === 'function' &&
+        navigator.canShare({ files: [file] });
+
+      if (shouldUseShare) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: 'Tráiler PidgeX (1:30)',
+            text: 'Guarda el video en tu galería o archivos',
+          });
+          setSaveFeedback('Guardado en tu galería / archivos');
+          return;
+        } catch (err: any) {
+          if (err?.name === 'AbortError') return;
+          // Fall through to standard file download
+        }
+      }
+
+      // Direct save to device Files / Downloads / Gallery
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setSaveFeedback(`Descargado en tus archivos (${filename})`);
+    },
+    []
+  );
 
   const stopRecordingInternal = useCallback((cancel: boolean) => {
     recordingCancelledRef.current = cancel;
@@ -268,7 +318,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     };
   };
 
-  // Capture an actual screenshot of the REAL PidgeX DOM (excluding our floating controller bar)
+  // Capture real DOM pixels of PidgeX (automatically excluding our floating controls)
   const captureRealDomFrame = useCallback(async () => {
     if (!isRecordingRef.current || isCapturingDomRef.current) return;
     const stageEl = document.getElementById('pidgex-app-stage') || document.body;
@@ -302,51 +352,52 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
         latestDomFrameRef.current = snapshot;
       }
     } catch {
-      // Keep previous real DOM frame seamlessly if a single frame fails
+      // Keep last real DOM frame seamlessly
     } finally {
       isCapturingDomRef.current = false;
     }
   }, []);
 
-  // Composite latest real DOM frame + smooth 30fps live OS cursor onto the recording canvas
-  const compositeRecordingFrame = useCallback((nowSec: number) => {
-    const recCanvas = recordCanvasRef.current;
-    if (!recCanvas) return;
-    const ctx = recCanvas.getContext('2d');
-    if (!ctx) return;
+  const compositeRecordingFrame = useCallback(
+    (nowSec: number) => {
+      const recCanvas = recordCanvasRef.current;
+      if (!recCanvas) return;
+      const ctx = recCanvas.getContext('2d');
+      if (!ctx) return;
 
-    const rw = recCanvas.width;
-    const rh = recCanvas.height;
-    ctx.fillStyle = isNightMode ? '#0b0f17' : '#f4f7fb';
-    ctx.fillRect(0, 0, rw, rh);
+      const rw = recCanvas.width;
+      const rh = recCanvas.height;
+      ctx.fillStyle = isNightMode ? '#0b0f17' : '#f4f7fb';
+      ctx.fillRect(0, 0, rw, rh);
 
-    const vw = Math.max(1, window.innerWidth);
-    const vh = Math.max(1, window.innerHeight);
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
 
-    const frame = latestDomFrameRef.current;
-    let drawX = 0;
-    let drawY = 0;
-    let drawW = rw;
-    let drawH = rh;
+      const frame = latestDomFrameRef.current;
+      let drawX = 0;
+      let drawY = 0;
+      let drawW = rw;
+      let drawH = rh;
 
-    if (frame && frame.width > 0 && frame.height > 0) {
-      const scale = Math.min(rw / frame.width, rh / frame.height);
-      drawW = frame.width * scale;
-      drawH = frame.height * scale;
-      drawX = (rw - drawW) / 2;
-      drawY = (rh - drawH) / 2;
-      ctx.drawImage(frame, drawX, drawY, drawW, drawH);
-    }
+      if (frame && frame.width > 0 && frame.height > 0) {
+        const scale = Math.min(rw / frame.width, rh / frame.height);
+        drawW = frame.width * scale;
+        drawH = frame.height * scale;
+        drawX = (rw - drawW) / 2;
+        drawY = (rh - drawH) / 2;
+        ctx.drawImage(frame, drawX, drawY, drawW, drawH);
+      }
 
-    // Map viewport cursor position into the exact real DOM image coordinates
-    const cx = drawX + (cursorPosRef.current.x / vw) * drawW;
-    const cy = drawY + (cursorPosRef.current.y / vh) * drawH;
-    const dtClick = nowSec - lastClickAtRef.current;
-    const isClicking = dtClick >= -0.04 && dtClick <= 0.14;
-    const clickRipple = dtClick >= 0 && dtClick <= 0.38 ? dtClick / 0.38 : -1;
+      const cx = drawX + (cursorPosRef.current.x / vw) * drawW;
+      const cy = drawY + (cursorPosRef.current.y / vh) * drawH;
+      const dtClick = nowSec - lastClickAtRef.current;
+      const isClicking = dtClick >= -0.04 && dtClick <= 0.14;
+      const clickRipple = dtClick >= 0 && dtClick <= 0.38 ? dtClick / 0.38 : -1;
 
-    drawOsCursorOnCanvas(ctx, cx, cy, isClicking, clickRipple);
-  }, [isNightMode]);
+      drawOsCursorOnCanvas(ctx, cx, cy, isClicking, clickRipple);
+    },
+    [isNightMode]
+  );
 
   const executeStep = useCallback(
     (step: TrailerStep, nowSec: number) => {
@@ -364,7 +415,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
 
       if (step.action === 'closeModals') {
         onCloseTransientModals();
-        // Also close any internal modal close button (e.g. Sticker Factory close button)
         const closeBtn = document.querySelector(
           'button[aria-label="Cerrar"], button[aria-label="Cerrar modal"]'
         ) as HTMLElement | null;
@@ -398,7 +448,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     [getAudioEngine, onResetAppForTrailer, onCloseTransientModals]
   );
 
-  // Aim smooth cursor ahead toward the upcoming click target (~1.3s lead time)
   const updateCursorGlide = useCallback((nowSec: number) => {
     const nextStep = TRAILER_SCRIPT.find(
       (s, idx) => !executedStepsRef.current.has(idx) && s.targetId && s.atSec > nowSec
@@ -420,7 +469,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
             arriveAt: nextStep.atSec,
           };
         } else {
-          // Track moving layout smoothly (e.g., while scrolling)
           cursorTargetRef.current.x = hit.x;
           cursorTargetRef.current.y = hit.y;
         }
@@ -475,151 +523,48 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     }
 
     if (nextSec >= TRAILER_DURATION) {
-      isPlayingRef.current = false;
-      setIsPlaying(false);
+      // Finish the automatic background recording on first full pass, then seamlessly loop the video!
       if (isRecordingRef.current) {
         stopRecordingInternal(false);
       }
-    }
-  }, [executeStep, updateCursorGlide, compositeRecordingFrame, captureRealDomFrame, stopRecordingInternal]);
-
-  // Start playback automatically when opened
-  useEffect(() => {
-    if (!isOpen) return;
-
-    executedStepsRef.current = new Set();
-    currentTimeRef.current = 0;
-    setCurrentTime(0);
-    setCurrentLabel('Inicio y Chats');
-    cursorPosRef.current = {
-      x: Math.round(window.innerWidth * 0.5),
-      y: Math.round(window.innerHeight * 0.45),
-    };
-    cursorStartRef.current = { ...cursorPosRef.current, t: 0 };
-    cursorTargetRef.current = { ...cursorPosRef.current, arriveAt: 0 };
-    lastClickAtRef.current = -10;
-    onResetAppForTrailer();
-
-    const engine = getAudioEngine();
-    engine.ensureInitialized();
-    lastWallMsRef.current = performance.now();
-    isPlayingRef.current = true;
-    setIsPlaying(true);
-
-    const loop = () => {
-      if (isPlayingRef.current) {
-        stepClock();
-      }
-      rafRef.current = window.requestAnimationFrame(loop);
-    };
-    rafRef.current = window.requestAnimationFrame(loop);
-
-    return () => {
-      if (rafRef.current) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [isOpen, getAudioEngine, onResetAppForTrailer, stepClock]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      isPlayingRef.current = false;
-      setIsPlaying(false);
-      if (isRecordingRef.current) {
-        stopRecordingInternal(true);
-      }
-    }
-  }, [isOpen, stopRecordingInternal]);
-
-  useEffect(() => {
-    return () => {
-      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
-      if (bgTickRef.current) window.clearInterval(bgTickRef.current);
-      audioEngineRef.current?.dispose();
-      audioEngineRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (downloadReadyUrl) URL.revokeObjectURL(downloadReadyUrl);
-    };
-  }, [downloadReadyUrl]);
-
-  const handleRestart = useCallback(() => {
-    if (isRecordingRef.current) return;
-    getAudioEngine().ensureInitialized();
-    executedStepsRef.current = new Set();
-    currentTimeRef.current = 0;
-    setCurrentTime(0);
-    setCurrentLabel('Inicio y Chats');
-    lastClickAtRef.current = -10;
-    onResetAppForTrailer();
-    lastWallMsRef.current = performance.now();
-    isPlayingRef.current = true;
-    setIsPlaying(true);
-  }, [getAudioEngine, onResetAppForTrailer]);
-
-  const handleTogglePlay = useCallback(() => {
-    if (isRecordingRef.current) return;
-    getAudioEngine().ensureInitialized();
-    if (isPlayingRef.current) {
-      isPlayingRef.current = false;
-      setIsPlaying(false);
-    } else {
-      if (currentTimeRef.current >= TRAILER_DURATION - 0.1) {
-        handleRestart();
-        return;
-      }
-      lastWallMsRef.current = performance.now();
-      isPlayingRef.current = true;
-      setIsPlaying(true);
-    }
-  }, [getAudioEngine, handleRestart]);
-
-  const handleToggleMute = useCallback(() => {
-    const next = !isMuted;
-    setIsMuted(next);
-    getAudioEngine().setMuted(next);
-  }, [isMuted, getAudioEngine]);
-
-  const handleStartDownload = useCallback(async () => {
-    setDownloadError(null);
-    if (downloadReadyUrl) {
-      triggerBlobDownload(downloadReadyUrl, downloadExt);
-      return;
-    }
-
-    if (typeof MediaRecorder === 'undefined') {
-      setDownloadError('Tu navegador no soporta descarga directa de video.');
-      return;
-    }
-
-    try {
-      const engine = getAudioEngine();
-      engine.ensureInitialized();
-
-      // Prepare crisp 1280x720 offscreen canvas for capturing the REAL PidgeX DOM
-      const recCanvas = document.createElement('canvas');
-      recCanvas.width = 1280;
-      recCanvas.height = 720;
-      recordCanvasRef.current = recCanvas;
-      latestDomFrameRef.current = null;
-
-      // Reset real app back to 0:00 before starting capture
       executedStepsRef.current = new Set();
       currentTimeRef.current = 0;
       setCurrentTime(0);
       setCurrentLabel('Inicio y Chats');
       lastClickAtRef.current = -10;
       onResetAppForTrailer();
+      lastWallMsRef.current = performance.now();
+    }
+  }, [
+    executeStep,
+    updateCursorGlide,
+    compositeRecordingFrame,
+    captureRealDomFrame,
+    stopRecordingInternal,
+    onResetAppForTrailer,
+  ]);
 
-      // Wait briefly for Chats view to settle, then grab initial real DOM frame
-      await new Promise((r) => window.setTimeout(r, 150));
+  // Begin silent background real-DOM recording immediately on open so the 1:30 file is ready without re-watching!
+  const startAutoBackgroundRecording = useCallback(async () => {
+    if (readyBlobRef.current || isRecordingRef.current || typeof MediaRecorder === 'undefined') {
+      return;
+    }
+    try {
+      const engine = getAudioEngine();
+      engine.ensureInitialized();
+
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = 1280;
+      recCanvas.height = 720;
+      recordCanvasRef.current = recCanvas;
+      latestDomFrameRef.current = null;
+
+      await new Promise((r) => window.setTimeout(r, 120));
+      if (!isPlayingRef.current) return;
+
       isRecordingRef.current = true;
       await captureRealDomFrame();
-      compositeRecordingFrame(0);
+      compositeRecordingFrame(currentTimeRef.current);
 
       const videoStream = recCanvas.captureStream(30);
       const audioStream = engine.getRecordingStream();
@@ -630,7 +575,10 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       const combinedStream = new MediaStream(tracks);
 
       const { mimeType, ext } = pickSupportedRecorderMime();
+      const finalMime = mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm');
       setDownloadExt(ext);
+      setDownloadMime(finalMime);
+
       const options: MediaRecorderOptions = {
         videoBitsPerSecond: 3_500_000,
         audioBitsPerSecond: 128_000,
@@ -653,26 +601,36 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
           recordedChunksRef.current = [];
           return;
         }
-        const blob = new Blob(recordedChunksRef.current, {
-          type: mimeType || (ext === 'mp4' ? 'video/mp4' : 'video/webm'),
-        });
+        const blob = new Blob(recordedChunksRef.current, { type: finalMime });
+        readyBlobRef.current = blob;
         const url = URL.createObjectURL(blob);
         setDownloadReadyUrl(url);
-        triggerBlobDownload(url, ext);
+
+        try {
+          const testFile = new File([blob], `PidgeX-Trailer-1m30s.${ext}`, { type: finalMime });
+          setCanNativeShareFile(
+            typeof navigator.share === 'function' &&
+              typeof navigator.canShare === 'function' &&
+              navigator.canShare({ files: [testFile] })
+          );
+        } catch {
+          setCanNativeShareFile(false);
+        }
+
+        if (autoSaveOnFinishRef.current) {
+          autoSaveOnFinishRef.current = false;
+          setAutoSaveQueued(false);
+          void saveVideoToDevice(blob, url, ext, finalMime, false);
+        }
       };
 
       recorder.onerror = () => {
         stopRecordingInternal(true);
-        setDownloadError('No se pudo completar la grabación del video.');
       };
 
       recorderRef.current = recorder;
       setIsRecording(true);
       recorder.start(250);
-
-      lastWallMsRef.current = performance.now();
-      isPlayingRef.current = true;
-      setIsPlaying(true);
 
       if (bgTickRef.current) window.clearInterval(bgTickRef.current);
       bgTickRef.current = window.setInterval(() => {
@@ -680,29 +638,125 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
           stepClock();
         }
       }, 33);
-    } catch (err) {
-      console.error('Error recording real-DOM trailer:', err);
+    } catch {
       stopRecordingInternal(true);
-      setDownloadError('No se pudo iniciar la grabación de video.');
     }
   }, [
-    downloadReadyUrl,
-    downloadExt,
     getAudioEngine,
-    onResetAppForTrailer,
     captureRealDomFrame,
     compositeRecordingFrame,
-    stepClock,
+    saveVideoToDevice,
     stopRecordingInternal,
-    triggerBlobDownload,
+    stepClock,
   ]);
+
+  // Auto-play + auto-capture immediately when opened (completely hands-free & locked!)
+  useEffect(() => {
+    if (!isOpen) return;
+
+    executedStepsRef.current = new Set();
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+    setCurrentLabel('Inicio y Chats');
+    setSaveFeedback(null);
+    autoSaveOnFinishRef.current = false;
+    setAutoSaveQueued(false);
+    cursorPosRef.current = {
+      x: Math.round(window.innerWidth * 0.5),
+      y: Math.round(window.innerHeight * 0.45),
+    };
+    cursorStartRef.current = { ...cursorPosRef.current, t: 0 };
+    cursorTargetRef.current = { ...cursorPosRef.current, arriveAt: 0 };
+    lastClickAtRef.current = -10;
+    onResetAppForTrailer();
+
+    const engine = getAudioEngine();
+    engine.ensureInitialized();
+    lastWallMsRef.current = performance.now();
+    isPlayingRef.current = true;
+
+    void startAutoBackgroundRecording();
+
+    // Prevent keyboard shortcuts from interfering while the locked video is playing
+    const blockKeys = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener('keydown', blockKeys, true);
+
+    const loop = () => {
+      if (isPlayingRef.current) {
+        stepClock();
+      }
+      rafRef.current = window.requestAnimationFrame(loop);
+    };
+    rafRef.current = window.requestAnimationFrame(loop);
+
+    return () => {
+      window.removeEventListener('keydown', blockKeys, true);
+      if (rafRef.current) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [isOpen, getAudioEngine, onResetAppForTrailer, startAutoBackgroundRecording, stepClock]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      isPlayingRef.current = false;
+      if (isRecordingRef.current) {
+        stopRecordingInternal(true);
+      }
+    }
+  }, [isOpen, stopRecordingInternal]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) window.cancelAnimationFrame(rafRef.current);
+      if (bgTickRef.current) window.clearInterval(bgTickRef.current);
+      audioEngineRef.current?.dispose();
+      audioEngineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (downloadReadyUrl) URL.revokeObjectURL(downloadReadyUrl);
+    };
+  }, [downloadReadyUrl]);
+
+  const handleToggleMute = useCallback(() => {
+    const next = !isMuted;
+    setIsMuted(next);
+    getAudioEngine().setMuted(next);
+  }, [isMuted, getAudioEngine]);
+
+  const handleDownloadClick = useCallback(
+    (preferGalleryShare = false) => {
+      setSaveFeedback(null);
+      if (readyBlobRef.current && downloadReadyUrl) {
+        void saveVideoToDevice(
+          readyBlobRef.current,
+          downloadReadyUrl,
+          downloadExt,
+          downloadMime,
+          preferGalleryShare
+        );
+        return;
+      }
+      // Video is currently recording in background from 0:00 — automatically save the instant 1:30 completes!
+      autoSaveOnFinishRef.current = true;
+      setAutoSaveQueued(true);
+    },
+    [downloadReadyUrl, downloadExt, downloadMime, saveVideoToDevice]
+  );
 
   const handleCloseAll = useCallback(() => {
     if (isRecordingRef.current) {
       stopRecordingInternal(true);
     }
     isPlayingRef.current = false;
-    setIsPlaying(false);
     onRestoreAfterTrailer();
     onClose();
   }, [stopRecordingInternal, onRestoreAfterTrailer, onClose]);
@@ -710,9 +764,32 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   if (!isOpen) return null;
 
   const progressPct = Math.min(100, (currentTime / TRAILER_DURATION) * 100);
+  const remainingSec = Math.max(0, Math.ceil(TRAILER_DURATION - currentTime));
 
   return (
     <>
+      {/* Full-Screen Interaction Lock Shield: User CANNOT click, scroll, drag, or interfere with the playing video */}
+      <div
+        data-trailer-ignore="true"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onTouchStart={(e) => {
+          e.stopPropagation();
+        }}
+        onWheel={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        className="fixed inset-0 z-[200] bg-transparent touch-none select-none cursor-default"
+        aria-hidden="true"
+      />
+
       {/* Live Real OS Mouse Cursor gliding over the ACTUAL PidgeX App */}
       <div
         data-trailer-ignore="true"
@@ -755,10 +832,10 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
         </svg>
       </div>
 
-      {/* Compact Floating Control Bar — Marked data-trailer-ignore="true" so it NEVER appears in downloaded video */}
+      {/* Minimal Locked Video Bar (NO pause/scrub/restart — ONLY read-only time, sound, download to gallery/files, and close) */}
       <div
         data-trailer-ignore="true"
-        className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[205] w-[calc(100%-1.5rem)] max-w-2xl"
+        className="fixed bottom-4 left-1/2 -translate-x-1/2 z-[205] w-[calc(100%-1.5rem)] max-w-xl"
       >
         <div
           className={`rounded-2xl border shadow-2xl px-3.5 py-2.5 backdrop-blur-xl flex flex-col gap-2 ${
@@ -767,8 +844,8 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
               : 'bg-white/95 border-slate-200 text-slate-900'
           }`}
         >
-          {/* Thin Progress Line */}
-          <div className="w-full h-1.5 rounded-full overflow-hidden bg-slate-500/20">
+          {/* Non-interactive Read-Only Progress Bar */}
+          <div className="w-full h-1.5 rounded-full overflow-hidden bg-slate-500/20 pointer-events-none">
             <div
               className="h-full bg-[#0284c7] transition-all duration-150"
               style={{ width: `${progressPct}%` }}
@@ -776,7 +853,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Timecode & Current Live Feature */}
+            {/* Read-Only Timecode & Section */}
             <div className="flex items-center gap-2 min-w-0 text-xs">
               <span className="font-mono tabular-nums font-bold text-[#0284c7] shrink-0">
                 {formatTime(currentTime)} / 1:30
@@ -784,100 +861,74 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
               <span aria-hidden="true" className="opacity-40">
                 ·
               </span>
-              <span className="font-medium truncate max-w-[160px] sm:max-w-[220px]">
+              <span className="font-medium truncate max-w-[140px] sm:max-w-[200px]">
                 {currentLabel}
               </span>
             </div>
 
-            {/* Controls */}
+            {/* Minimal Controls: Sound, Save to Gallery/Files, Close */}
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={handleTogglePlay}
-                disabled={isRecording}
-                title={isPlaying ? 'Pausar' : 'Reproducir'}
-                className="min-h-[36px] px-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{isPlaying ? 'Pausar' : 'Play'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleRestart}
-                disabled={isRecording}
-                title="Reiniciar tráiler"
-                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-50 ${
-                  isNightMode
-                    ? 'border-white/10 hover:bg-white/10 text-slate-200'
-                    : 'border-slate-200 hover:bg-slate-100 text-slate-700'
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-              </button>
-
               <button
                 type="button"
                 onClick={handleToggleMute}
                 title={isMuted ? 'Activar sonido' : 'Silenciar'}
-                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
                   isNightMode
                     ? 'border-white/10 hover:bg-white/10 text-slate-200'
                     : 'border-slate-200 hover:bg-slate-100 text-slate-700'
                 }`}
               >
                 {isMuted ? (
-                  <VolumeX className="w-3.5 h-3.5 text-amber-500" />
+                  <VolumeX className="w-4 h-4 text-amber-500" />
                 ) : (
-                  <Volume2 className="w-3.5 h-3.5" />
+                  <Volume2 className="w-4 h-4" />
                 )}
               </button>
 
-              {isRecording ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopRecordingInternal(true);
-                    isPlayingRef.current = false;
-                    setIsPlaying(false);
-                  }}
-                  className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                >
+              {downloadReadyUrl ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadClick(false)}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Guardar en archivos</span>
+                  </button>
+                  {canNativeShareFile && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadClick(true)}
+                      title="Guardar en galería"
+                      className="min-h-[38px] px-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Galería</span>
+                    </button>
+                  )}
+                </>
+              ) : autoSaveQueued ? (
+                <div className="min-h-[38px] px-3 rounded-xl bg-[#0284c7]/15 border border-[#0284c7]/30 text-[#0284c7] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Grabando... Cancelar</span>
-                </button>
+                  <span className="tabular-nums">Se guarda en {remainingSec}s</span>
+                </div>
               ) : (
                 <button
                   type="button"
-                  onClick={handleStartDownload}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
-                    downloadReadyUrl
-                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                      : isNightMode
-                      ? 'bg-white text-slate-900 hover:bg-slate-100'
-                      : 'bg-slate-900 text-white hover:bg-slate-800'
-                  }`}
+                  onClick={() => handleDownloadClick(false)}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  {downloadReadyUrl ? (
-                    <>
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Guardar ({downloadExt.toUpperCase()})</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Descargar (1:30)</span>
-                    </>
-                  )}
+                  <Download className="w-4 h-4" />
+                  <span>{isRecording ? 'Guardar al terminar (1:30)' : 'Descargar video'}</span>
                 </button>
               )}
 
               <button
                 type="button"
                 onClick={handleCloseAll}
-                title="Salir del tráiler"
-                aria-label="Salir del tráiler"
-                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                title="Cerrar tráiler"
+                aria-label="Cerrar tráiler"
+                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer ${
                   isNightMode
                     ? 'border-white/10 hover:bg-white/10 text-slate-200'
                     : 'border-slate-200 hover:bg-slate-100 text-slate-700'
@@ -888,8 +939,8 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
             </div>
           </div>
 
-          {downloadError && (
-            <p className="text-[11px] text-red-500 font-medium">{downloadError}</p>
+          {saveFeedback && (
+            <p className="text-[11px] text-emerald-500 font-semibold">{saveFeedback}</p>
           )}
         </div>
       </div>
