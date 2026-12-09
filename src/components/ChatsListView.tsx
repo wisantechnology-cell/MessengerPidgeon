@@ -87,6 +87,7 @@ export const ChatsListView: React.FC<ChatsListViewProps> = ({
             {!isClassicMode && (
               <>
                 <button
+                  data-trailer-id="header-night-btn"
                   onClick={() => onToggleNightMode?.()}
                   title={isNightMode ? 'Cambiar a modo claro' : 'Cambiar a modo nocturno'}
                   aria-label="Modo nocturno"
@@ -264,6 +265,7 @@ export const ChatsListView: React.FC<ChatsListViewProps> = ({
             </div>
             {onOpenNewGroup && (
               <button
+                data-trailer-id="chats-new-group-btn"
                 onClick={onOpenNewGroup}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold transition-colors cursor-pointer"
               >
@@ -304,9 +306,10 @@ export const ChatsListView: React.FC<ChatsListViewProps> = ({
                 </button>
               </div>
             ) : (
-              activeFriends.map((c) => (
+              activeFriends.map((c, idx) => (
                 <article
                   key={c.id}
+                  data-trailer-id={`chat-row-${idx}`}
                   onClick={() => onSelectChat(c)}
                   className={`flex items-center gap-3 px-3.5 py-3 transition-colors cursor-pointer ${
                     isNightMode

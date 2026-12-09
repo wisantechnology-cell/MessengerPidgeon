@@ -491,6 +491,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
           {CATEGORIES.map((cat) => (
             <button
               key={cat.id}
+              data-trailer-id={`market-cat-${cat.id}`}
               onClick={() => setSelectedCategory(cat.id)}
               className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs whitespace-nowrap transition-all cursor-pointer border ${
                 selectedCategory === cat.id
@@ -513,12 +514,13 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       <main className="flex-1 p-3 sm:p-4 max-w-5xl mx-auto w-full">
         {filteredProducts.length > 0 ? (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-            {filteredProducts.map((product) => {
+            {filteredProducts.map((product, idx) => {
               const isOwner = isUserOwner(product);
 
               return (
                 <div
                   key={product.id}
+                  data-trailer-id={`market-product-${idx}`}
                   onClick={() => setSelectedProduct(product)}
                   className={`group flex flex-col rounded-2xl border shadow-sm hover:shadow-md overflow-hidden transition-all cursor-pointer active:scale-[0.99] ${
                     isNightMode

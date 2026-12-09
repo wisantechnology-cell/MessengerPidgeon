@@ -37,6 +37,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       <div className="h-16 max-w-[680px] mx-auto px-2 sm:px-4 flex items-center justify-around">
         {/* Chats */}
         <button
+          data-trailer-id="nav-chats"
           onClick={() => onSelectTab('chats')}
           aria-current={activeTab === 'chats' ? 'page' : undefined}
           className={`relative flex flex-col items-center justify-center min-w-[52px] min-h-[48px] transition-colors cursor-pointer ${
@@ -58,6 +59,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           <>
             {/* Marketplace */}
             <button
+              data-trailer-id="nav-marketplace"
               onClick={() => onSelectTab('marketplace')}
               aria-current={activeTab === 'marketplace' ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center min-w-[52px] min-h-[48px] transition-colors cursor-pointer ${
@@ -70,6 +72,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
             {/* Sala Espera */}
             <button
+              data-trailer-id="nav-games"
               onClick={() => onSelectTab('games')}
               aria-current={activeTab === 'games' ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center min-w-[52px] min-h-[48px] transition-colors cursor-pointer ${
@@ -82,6 +85,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
             {/* Noticias */}
             <button
+              data-trailer-id="nav-news"
               onClick={() => onSelectTab('news')}
               aria-current={activeTab === 'news' ? 'page' : undefined}
               className={`relative flex flex-col items-center justify-center min-w-[52px] min-h-[48px] transition-colors cursor-pointer ${
@@ -96,6 +100,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
         {/* Ajustes */}
         <button
+          data-trailer-id="nav-settings"
           onClick={() => onSelectTab('settings')}
           aria-current={activeTab === 'settings' ? 'page' : undefined}
           className={`relative flex flex-col items-center justify-center min-w-[52px] min-h-[48px] transition-colors cursor-pointer ${

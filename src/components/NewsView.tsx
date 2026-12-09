@@ -538,6 +538,7 @@ export const NewsView: React.FC<NewsViewProps> = ({ isNightMode = false, chats =
           ].map((cat) => (
             <button
               key={cat.id}
+              data-trailer-id={`news-cat-${cat.id}`}
               onClick={() => setSelectedCategory(cat.id)}
               className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                 selectedCategory === cat.id

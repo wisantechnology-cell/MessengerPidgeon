@@ -314,6 +314,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
                     <button
                       key={gg.id}
                       type="button"
+                      data-trailer-id={`group-game-${gg.id}`}
                       onClick={() => handleLaunchGroupGame(gg.id)}
                       className="group text-left rounded-2xl bg-[#131724] hover:bg-[#1a2033] border border-white/10 hover:border-purple-400/50 p-3 transition-all cursor-pointer flex flex-col justify-between gap-2 active:scale-[0.98]"
                     >
@@ -344,6 +345,7 @@ export const WaitingRoomView: React.FC<WaitingRoomViewProps> = ({
               {GAMES.map((game) => (
                 <div
                   key={game.id}
+                  data-trailer-id={`game-card-${game.id}`}
                   onClick={() => setActiveGame(game.id as MiniGameId)}
                   className="group relative overflow-hidden rounded-2xl bg-[#141822] hover:bg-[#1a202c] border border-white/10 hover:border-blue-500/40 p-4 shadow-lg transition-all cursor-pointer flex flex-col justify-between gap-3 active:scale-[0.98]"
                 >

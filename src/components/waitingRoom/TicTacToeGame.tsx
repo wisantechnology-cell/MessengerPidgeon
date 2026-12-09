@@ -154,6 +154,7 @@ export const TicTacToeGame: React.FC<TicTacToeGameProps> = ({ onBack }) => {
       {/* Header controls */}
       <div className="flex items-center justify-between w-full mb-3">
         <button
+          data-trailer-id="ttt-back-btn"
           onClick={onBack}
           className="flex items-center gap-1 text-xs font-bold text-[#8d90a0] hover:text-white px-2.5 py-1.5 rounded-xl bg-[#1c2028] border border-white/5 cursor-pointer"
         >
@@ -243,6 +244,7 @@ export const TicTacToeGame: React.FC<TicTacToeGameProps> = ({ onBack }) => {
             return (
               <button
                 key={idx}
+                data-trailer-id={`ttt-cell-${idx}`}
                 onClick={() => handleClick(idx)}
                 disabled={Boolean(cell || winner || (mode === 'ai' && !isXNext))}
                 className={`relative rounded-2xl flex items-center justify-center font-bold transition-all duration-200 cursor-pointer ${

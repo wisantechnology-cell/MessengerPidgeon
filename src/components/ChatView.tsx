@@ -577,6 +577,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
                 type="button"
+                data-trailer-id="chat-back-btn"
                 onClick={onBack}
                 aria-label="Volver"
                 className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 active:scale-95 cursor-pointer ${
@@ -807,6 +808,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div className="h-14 px-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <button
+              data-trailer-id="chat-back-btn"
               onClick={onBack}
               aria-label="Volver a chats"
               className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
@@ -1980,6 +1982,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
 
             <button
+              data-trailer-id="chat-audio-stickers-btn"
               onClick={() => {
                 setShowAttachSheet(false);
                 setStickerFactoryInitialTab('audio_gif');
@@ -2116,6 +2119,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               <div className="flex items-center gap-1.5">
                 {/* Plus / Attach */}
                 <button
+                  data-trailer-id="chat-attach-btn"
                   onClick={() => {
                     setShowAttachSheet(!showAttachSheet);
                     setShowEmojiPicker(false);

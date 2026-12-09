@@ -494,7 +494,63 @@ export default function App() {
   const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(false);
   const [isTourOpen, setIsTourOpen] = useState<boolean>(false);
   const [isTrailerOpen, setIsTrailerOpen] = useState<boolean>(false);
+  const trailerRestoreRef = useRef<{
+    activeTab: NavTab;
+    activeChatId: string | null;
+    nightMode: boolean;
+    isClassicMode: boolean;
+  } | null>(null);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+
+  const handleOpenTrailer = useCallback(() => {
+    trailerRestoreRef.current = {
+      activeTab,
+      activeChatId,
+      nightMode: Boolean(userRef.current?.nightMode),
+      isClassicMode,
+    };
+    if (isClassicMode) {
+      setIsClassicMode(false);
+    }
+    setIsTrailerOpen(true);
+  }, [activeTab, activeChatId, isClassicMode]);
+
+  const handleResetAppForTrailer = useCallback(() => {
+    setIsNewChatModalOpen(false);
+    setIsNewGroupModalOpen(false);
+    setIsAddFriendModalOpen(false);
+    setIsTimeCapsuleModalOpen(false);
+    setIsInstallModalOpen(false);
+    setSelectedContactForProfile(null);
+    setActiveChatId(null);
+    setActiveTab('chats');
+    setUser((prev) => (prev.nightMode ? { ...prev, nightMode: false } : prev));
+  }, []);
+
+  const handleCloseTransientModalsForTrailer = useCallback(() => {
+    setIsNewChatModalOpen(false);
+    setIsNewGroupModalOpen(false);
+    setIsAddFriendModalOpen(false);
+    setIsTimeCapsuleModalOpen(false);
+    setIsInstallModalOpen(false);
+    setSelectedContactForProfile(null);
+  }, []);
+
+  const handleRestoreAfterTrailer = useCallback(() => {
+    handleCloseTransientModalsForTrailer();
+    const saved = trailerRestoreRef.current;
+    if (saved) {
+      setActiveTab(saved.activeTab);
+      setActiveChatId(saved.activeChatId);
+      setIsClassicMode(saved.isClassicMode);
+      setUser((prev) =>
+        Boolean(prev.nightMode) !== saved.nightMode
+          ? { ...prev, nightMode: saved.nightMode }
+          : prev
+      );
+      trailerRestoreRef.current = null;
+    }
+  }, [handleCloseTransientModalsForTrailer]);
   const [isAppLoading, setIsAppLoading] = useState<boolean>(true);
   const [isAccountRegistered, setIsAccountRegistered] = useState<boolean>(() => {
     try {
@@ -4958,6 +5014,7 @@ export default function App() {
 
   return (
     <div
+      id="pidgex-app-stage"
       style={{ filter: getFilterStyle(user.colorBlindnessMode) }}
       className={`relative min-h-screen w-full font-sans antialiased overflow-x-hidden transition-colors duration-300 ${
         isNightMode ? 'bg-[#0a0e16] text-[#dfe2ee]' : 'bg-[#e0f2fe] text-[#0c2340]'
@@ -5132,14 +5189,14 @@ export default function App() {
       )}
 
       {/* Main App Content Container */}
-      {!isAccountRegistered ? (
+      {!isAccountRegistered && !isTrailerOpen ? (
         <AccountOnboardingView
           onCompleteCreate={handleCompleteCreateAccount}
           onCompleteExisting={handleCompleteExistingAccount}
           currentChats={sessionSignedOutRef.current ? undefined : chats}
           currentUser={sessionSignedOutRef.current ? undefined : user}
           isNightMode={isNightMode}
-          onOpenTrailer={() => setIsTrailerOpen(true)}
+          onOpenTrailer={handleOpenTrailer}
         />
       ) : (
       <div className="relative z-10 min-h-screen w-full flex flex-col">
@@ -5291,7 +5348,7 @@ export default function App() {
                     onOpenContactProfile={(c) => setSelectedContactForProfile(c)}
                     onOpenLocalRadar={() => setIsLocalRadarOpen(true)}
                     onOpenInstallModal={() => setIsInstallModalOpen(true)}
-                    onOpenTrailer={() => setIsTrailerOpen(true)}
+                    onOpenTrailer={handleOpenTrailer}
                     onOpenAddFriend={() => setIsAddFriendModalOpen(true)}
                     isClassicMode={isClassicMode}
                   />
@@ -5428,7 +5485,7 @@ export default function App() {
                   onOpenInstallModal={() => setIsInstallModalOpen(true)}
                   onSelectWallpaper={(wpId, customUrl) => handleSelectWallpaper(wpId, customUrl)}
                   onOpenSecretVault={isSecretAdmin ? () => setIsSecretAdminModalOpen(true) : undefined}
-                  onOpenTrailer={() => setIsTrailerOpen(true)}
+                  onOpenTrailer={handleOpenTrailer}
                 />
               </div>
             )}
@@ -5610,11 +5667,14 @@ export default function App() {
       </div>
       )}
 
-      {/* 1:30 Screen-Recording App Trailer Modal (available both before and after login) */}
+      {/* 1:30 Real-App Autopilot Trailer & Real-DOM Video Recorder */}
       <AppTrailerModal
         isOpen={isTrailerOpen}
         onClose={() => setIsTrailerOpen(false)}
         isNightMode={isNightMode}
+        onResetAppForTrailer={handleResetAppForTrailer}
+        onCloseTransientModals={handleCloseTransientModalsForTrailer}
+        onRestoreAfterTrailer={handleRestoreAfterTrailer}
       />
     </div>
   );

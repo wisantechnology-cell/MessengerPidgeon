@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { domToCanvas } from 'modern-screenshot';
 import {
   X,
   Play,
@@ -10,21 +11,82 @@ import {
   CheckCircle2,
   Loader2,
 } from 'lucide-react';
-import { TrailerAudioEngine } from '../utils/trailerAudioEngine';
-import {
-  TRAILER_WIDTH,
-  TRAILER_HEIGHT,
-  TRAILER_DURATION,
-  TRAILER_CHAPTERS,
-  getTriggeredSfxCues,
-  renderTrailerFrame,
-} from '../utils/trailerRenderer';
+import { TrailerAudioEngine, TrailerSfxType } from '../utils/trailerAudioEngine';
+
+export const TRAILER_DURATION = 90; // Exact 1:30
 
 interface AppTrailerModalProps {
   isOpen: boolean;
   onClose: () => void;
   isNightMode?: boolean;
+  onResetAppForTrailer: () => void;
+  onCloseTransientModals: () => void;
+  onRestoreAfterTrailer: () => void;
 }
+
+interface TrailerStep {
+  atSec: number;
+  label: string;
+  targetId?: string;
+  action: 'click' | 'scroll' | 'closeModals' | 'resetChats' | 'sfxOnly';
+  scrollY?: number;
+  sfx?: TrailerSfxType;
+}
+
+// 100% REAL PidgeX walkthrough — clicks the actual live buttons, real games, real news, real store, real settings
+const TRAILER_SCRIPT: TrailerStep[] = [
+  // 0:00 – 0:11: Real ChatsListView & Nuevo Grupo
+  { atSec: 0.1, label: 'Inicio y Chats', action: 'resetChats' },
+  { atSec: 2.0, label: 'Crear grupo', targetId: 'chats-new-group-btn', action: 'click', sfx: 'mouseClick' },
+  { atSec: 6.2, label: 'Chats', action: 'closeModals', sfx: 'mouseClick' },
+  { atSec: 8.2, label: 'Conversación real', targetId: 'chat-row-0', action: 'click', sfx: 'mouseClick' },
+
+  // 0:11 – 0:25: Real ChatView + Attach Sheet + Stickers con Audio
+  { atSec: 11.4, label: 'Menú de adjuntos', targetId: 'chat-attach-btn', action: 'click', sfx: 'mouseClick' },
+  { atSec: 15.0, label: 'Stickers con GIF y Audio', targetId: 'chat-audio-stickers-btn', action: 'click', sfx: 'mouseClick' },
+  { atSec: 21.0, label: 'Volver al chat', action: 'closeModals', sfx: 'mouseClick' },
+  { atSec: 23.0, label: 'Volver a Chats', targetId: 'chat-back-btn', action: 'click', sfx: 'mouseClick' },
+
+  // 0:25 – 0:51: Real WaitingRoomView (Juegos Grupales + Mini Juegos Arcade)
+  { atSec: 25.4, label: 'Sala de Juegos', targetId: 'nav-games', action: 'click', sfx: 'navTab' },
+  { atSec: 28.4, label: 'Juegos Grupales y Arcade', action: 'scroll', scrollY: 360, sfx: 'scrollTick' },
+  { atSec: 31.8, label: 'Tres en Raya (Eugenio vs IA)', targetId: 'game-card-tictactoe', action: 'click', sfx: 'mouseClick' },
+  { atSec: 34.0, label: 'Jugando Tres en Raya', targetId: 'ttt-cell-4', action: 'click', sfx: 'gameMove' },
+  { atSec: 36.2, label: 'Jugando Tres en Raya', targetId: 'ttt-cell-2', action: 'click', sfx: 'gameMove' },
+  { atSec: 38.4, label: 'Jugando Tres en Raya', targetId: 'ttt-cell-6', action: 'click', sfx: 'gameMove' },
+  { atSec: 40.4, label: 'Sala de Juegos', targetId: 'ttt-back-btn', action: 'click', sfx: 'mouseClick' },
+  { atSec: 42.4, label: 'Memoria Mensajera', targetId: 'game-card-memory', action: 'click', sfx: 'mouseClick' },
+  { atSec: 44.3, label: 'Jugando Memoria', targetId: 'mem-card-0', action: 'click', sfx: 'gameMove' },
+  { atSec: 45.8, label: 'Jugando Memoria', targetId: 'mem-card-5', action: 'click', sfx: 'gameMove' },
+  { atSec: 47.4, label: 'Jugando Memoria', targetId: 'mem-card-2', action: 'click', sfx: 'gameMove' },
+  { atSec: 49.2, label: 'Sala de Juegos', targetId: 'mem-back-btn', action: 'click', sfx: 'mouseClick' },
+
+  // 0:51 – 1:04: Real MarketplaceView
+  { atSec: 51.2, label: 'Tienda PidgeX', targetId: 'nav-marketplace', action: 'click', sfx: 'navTab' },
+  { atSec: 54.0, label: 'Tienda · Tecnología', targetId: 'market-cat-tech', action: 'click', sfx: 'mouseClick' },
+  { atSec: 56.5, label: 'Tienda · Videojuegos', targetId: 'market-cat-gaming', action: 'click', sfx: 'mouseClick' },
+  { atSec: 58.8, label: 'Tienda · Todos', targetId: 'market-cat-all', action: 'click', sfx: 'mouseClick' },
+  { atSec: 61.2, label: 'Productos publicados', action: 'scroll', scrollY: 220, sfx: 'scrollTick' },
+
+  // 1:04 – 1:17: Real NewsView (NP · Noticias PidgeX)
+  { atSec: 64.2, label: 'Noticias PidgeX (NP)', targetId: 'nav-news', action: 'click', sfx: 'navTab' },
+  { atSec: 67.2, label: 'Titulares reales', action: 'scroll', scrollY: 420, sfx: 'scrollTick' },
+  { atSec: 70.0, label: 'Noticias · Ciencia', targetId: 'news-cat-ciencia', action: 'click', sfx: 'mouseClick' },
+  { atSec: 72.5, label: 'Noticias · Tecnología', targetId: 'news-cat-tecnologia', action: 'click', sfx: 'mouseClick' },
+  { atSec: 74.8, label: 'Noticias · Todas', targetId: 'news-cat-all', action: 'click', sfx: 'mouseClick' },
+
+  // 1:17 – 1:30: Real Night Mode + Real SettingsProfileView
+  { atSec: 77.2, label: 'Chats', targetId: 'nav-chats', action: 'click', sfx: 'navTab' },
+  { atSec: 79.2, label: 'Modo Nocturno', targetId: 'header-night-btn', action: 'click', sfx: 'toggleSwitch' },
+  { atSec: 81.2, label: 'Ajustes · Perfil', targetId: 'nav-settings', action: 'click', sfx: 'navTab' },
+  { atSec: 83.2, label: 'Ajustes · Dispositivo', targetId: 'settings-tab-device', action: 'click', sfx: 'mouseClick' },
+  { atSec: 85.2, label: 'Notificaciones y Sonidos', targetId: 'settings-tab-sounds', action: 'click', sfx: 'mouseClick' },
+  { atSec: 86.2, label: 'Notificaciones y Sonidos', action: 'sfxOnly', sfx: 'msgReceive' },
+  { atSec: 87.8, label: 'Ajustes · Cuenta', targetId: 'settings-tab-account', action: 'click', sfx: 'mouseClick' },
+];
+
+const TRANSPARENT_PIXEL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 
 function formatTime(sec: number): string {
   const clamped = Math.max(0, Math.min(TRAILER_DURATION, Math.floor(sec)));
@@ -50,37 +112,114 @@ function pickSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } 
         return item;
       }
     } catch {
-      // continue checking next codec
+      // continue
     }
   }
   return { mimeType: '', ext: 'webm' };
+}
+
+function findScrollableContainer(): HTMLElement | null {
+  const mains = Array.from(document.querySelectorAll('main')) as HTMLElement[];
+  for (const el of mains) {
+    if (el.scrollHeight > el.clientHeight + 20 && el.offsetParent !== null) {
+      return el;
+    }
+  }
+  return null;
+}
+
+function drawOsCursorOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  isClicking: boolean,
+  clickRipple: number
+) {
+  ctx.save();
+
+  if (clickRipple >= 0 && clickRipple <= 1) {
+    ctx.beginPath();
+    ctx.arc(x + 2, y + 2, 6 + clickRipple * 18, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(2, 132, 199, ${(1 - clickRipple) * 0.65})`;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  ctx.translate(x, y);
+  if (isClicking) ctx.scale(0.88, 0.88);
+
+  ctx.shadowColor = 'rgba(0,0,0,0.4)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 2;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 22);
+  ctx.lineTo(5.5, 17);
+  ctx.lineTo(10, 25);
+  ctx.lineTo(13, 23.5);
+  ctx.lineTo(8.8, 15.5);
+  ctx.lineTo(16, 15.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 }
 
 export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   isOpen,
   onClose,
   isNightMode = false,
+  onResetAppForTrailer,
+  onCloseTransientModals,
+  onRestoreAfterTrailer,
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioEngineRef = useRef<TrailerAudioEngine | null>(null);
   const rafRef = useRef<number | null>(null);
   const bgTickRef = useRef<number | null>(null);
   const lastWallMsRef = useRef<number>(0);
   const currentTimeRef = useRef<number>(0);
   const isPlayingRef = useRef<boolean>(false);
+  const executedStepsRef = useRef<Set<number>>(new Set());
 
+  // Live smooth mouse cursor coordinates (in viewport CSS pixels)
+  const cursorPosRef = useRef<{ x: number; y: number }>({ x: 320, y: 240 });
+  const cursorStartRef = useRef<{ x: number; y: number; t: number }>({ x: 320, y: 240, t: 0 });
+  const cursorTargetRef = useRef<{ x: number; y: number; arriveAt: number }>({
+    x: 320,
+    y: 240,
+    arriveAt: 0,
+  });
+  const lastClickAtRef = useRef<number>(-10);
+
+  // Offscreen real-DOM video recording state
+  const recordCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const latestDomFrameRef = useRef<HTMLCanvasElement | null>(null);
+  const isCapturingDomRef = useRef<boolean>(false);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const isRecordingRef = useRef<boolean>(false);
   const recordingCancelledRef = useRef<boolean>(false);
 
   const [currentTime, setCurrentTime] = useState<number>(0);
+  const [currentLabel, setCurrentLabel] = useState<string>('Inicio y Chats');
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [downloadReadyUrl, setDownloadReadyUrl] = useState<string | null>(null);
   const [downloadExt, setDownloadExt] = useState<'mp4' | 'webm'>('webm');
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [cursorUi, setCursorUi] = useState<{ x: number; y: number; clicking: boolean; ripple: number }>({
+    x: 320,
+    y: 240,
+    clicking: false,
+    ripple: -1,
+  });
 
   const getAudioEngine = useCallback(() => {
     if (!audioEngineRef.current) {
@@ -89,18 +228,10 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     return audioEngineRef.current;
   }, []);
 
-  const drawAt = useCallback((sec: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    renderTrailerFrame(ctx, sec);
-  }, []);
-
   const triggerBlobDownload = useCallback((url: string, ext: 'mp4' | 'webm') => {
     const a = document.createElement('a');
     a.href = url;
-    a.download = `PidgeX-Trailer-1m30s.${ext}`;
+    a.download = `PidgeX-Trailer-Real-1m30s.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -119,10 +250,204 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       try {
         rec.stop();
       } catch {
-        // ignore stop errors
+        // ignore
       }
     }
     recorderRef.current = null;
+  }, []);
+
+  const getElementCenter = (targetId: string): { el: HTMLElement; x: number; y: number } | null => {
+    const el = document.querySelector(`[data-trailer-id="${targetId}"]`) as HTMLElement | null;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return null;
+    return {
+      el,
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  };
+
+  // Capture an actual screenshot of the REAL PidgeX DOM (excluding our floating controller bar)
+  const captureRealDomFrame = useCallback(async () => {
+    if (!isRecordingRef.current || isCapturingDomRef.current) return;
+    const stageEl = document.getElementById('pidgex-app-stage') || document.body;
+    if (!stageEl) return;
+
+    isCapturingDomRef.current = true;
+    try {
+      const vw = Math.max(360, window.innerWidth);
+      const vh = Math.max(480, window.innerHeight);
+      const scale = Math.min(1, 1280 / vw);
+      const snapshot = await Promise.race([
+        domToCanvas(stageEl, {
+          width: vw,
+          height: vh,
+          scale,
+          fetch: {
+            requestInit: { mode: 'cors' },
+            placeholderImage: TRANSPARENT_PIXEL,
+          },
+          filter: (node) => {
+            if (node instanceof HTMLElement && node.dataset?.trailerIgnore === 'true') {
+              return false;
+            }
+            return true;
+          },
+        }),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1600)),
+      ]);
+
+      if (snapshot && isRecordingRef.current) {
+        latestDomFrameRef.current = snapshot;
+      }
+    } catch {
+      // Keep previous real DOM frame seamlessly if a single frame fails
+    } finally {
+      isCapturingDomRef.current = false;
+    }
+  }, []);
+
+  // Composite latest real DOM frame + smooth 30fps live OS cursor onto the recording canvas
+  const compositeRecordingFrame = useCallback((nowSec: number) => {
+    const recCanvas = recordCanvasRef.current;
+    if (!recCanvas) return;
+    const ctx = recCanvas.getContext('2d');
+    if (!ctx) return;
+
+    const rw = recCanvas.width;
+    const rh = recCanvas.height;
+    ctx.fillStyle = isNightMode ? '#0b0f17' : '#f4f7fb';
+    ctx.fillRect(0, 0, rw, rh);
+
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+
+    const frame = latestDomFrameRef.current;
+    let drawX = 0;
+    let drawY = 0;
+    let drawW = rw;
+    let drawH = rh;
+
+    if (frame && frame.width > 0 && frame.height > 0) {
+      const scale = Math.min(rw / frame.width, rh / frame.height);
+      drawW = frame.width * scale;
+      drawH = frame.height * scale;
+      drawX = (rw - drawW) / 2;
+      drawY = (rh - drawH) / 2;
+      ctx.drawImage(frame, drawX, drawY, drawW, drawH);
+    }
+
+    // Map viewport cursor position into the exact real DOM image coordinates
+    const cx = drawX + (cursorPosRef.current.x / vw) * drawW;
+    const cy = drawY + (cursorPosRef.current.y / vh) * drawH;
+    const dtClick = nowSec - lastClickAtRef.current;
+    const isClicking = dtClick >= -0.04 && dtClick <= 0.14;
+    const clickRipple = dtClick >= 0 && dtClick <= 0.38 ? dtClick / 0.38 : -1;
+
+    drawOsCursorOnCanvas(ctx, cx, cy, isClicking, clickRipple);
+  }, [isNightMode]);
+
+  const executeStep = useCallback(
+    (step: TrailerStep, nowSec: number) => {
+      setCurrentLabel(step.label);
+
+      if (step.sfx) {
+        getAudioEngine().play(step.sfx);
+      }
+
+      if (step.action === 'resetChats') {
+        onResetAppForTrailer();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      if (step.action === 'closeModals') {
+        onCloseTransientModals();
+        // Also close any internal modal close button (e.g. Sticker Factory close button)
+        const closeBtn = document.querySelector(
+          'button[aria-label="Cerrar"], button[aria-label="Cerrar modal"]'
+        ) as HTMLElement | null;
+        if (closeBtn && closeBtn.dataset?.trailerIgnore !== 'true') {
+          closeBtn.click();
+        }
+        lastClickAtRef.current = nowSec;
+        return;
+      }
+
+      if (step.action === 'scroll') {
+        const scroller = findScrollableContainer();
+        if (scroller) {
+          scroller.scrollTo({ top: step.scrollY ?? 300, behavior: 'smooth' });
+        } else {
+          window.scrollTo({ top: step.scrollY ?? 300, behavior: 'smooth' });
+        }
+        return;
+      }
+
+      if (step.action === 'click' && step.targetId) {
+        const hit = getElementCenter(step.targetId);
+        if (hit) {
+          hit.el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+          cursorPosRef.current = { x: hit.x, y: hit.y };
+          lastClickAtRef.current = nowSec;
+          hit.el.click();
+        }
+      }
+    },
+    [getAudioEngine, onResetAppForTrailer, onCloseTransientModals]
+  );
+
+  // Aim smooth cursor ahead toward the upcoming click target (~1.3s lead time)
+  const updateCursorGlide = useCallback((nowSec: number) => {
+    const nextStep = TRAILER_SCRIPT.find(
+      (s, idx) => !executedStepsRef.current.has(idx) && s.targetId && s.atSec > nowSec
+    );
+
+    if (nextStep && nextStep.targetId && nextStep.atSec - nowSec <= 1.6) {
+      const hit = getElementCenter(nextStep.targetId);
+      if (hit) {
+        const isNewTarget = Math.abs(cursorTargetRef.current.arriveAt - nextStep.atSec) > 0.05;
+        if (isNewTarget) {
+          cursorStartRef.current = {
+            x: cursorPosRef.current.x,
+            y: cursorPosRef.current.y,
+            t: nowSec,
+          };
+          cursorTargetRef.current = {
+            x: hit.x,
+            y: hit.y,
+            arriveAt: nextStep.atSec,
+          };
+        } else {
+          // Track moving layout smoothly (e.g., while scrolling)
+          cursorTargetRef.current.x = hit.x;
+          cursorTargetRef.current.y = hit.y;
+        }
+      }
+    }
+
+    const start = cursorStartRef.current;
+    const target = cursorTargetRef.current;
+    if (target.arriveAt > start.t) {
+      const span = Math.max(0.15, target.arriveAt - start.t);
+      const rawU = Math.max(0, Math.min(1, (nowSec - start.t) / span));
+      const u = rawU < 0.5 ? 4 * rawU * rawU * rawU : 1 - Math.pow(-2 * rawU + 2, 3) / 2;
+      const dist = Math.hypot(target.x - start.x, target.y - start.y);
+      const arc = dist > 80 ? Math.sin(rawU * Math.PI) * Math.min(20, dist * 0.04) : 0;
+      cursorPosRef.current = {
+        x: start.x + (target.x - start.x) * u,
+        y: start.y + (target.y - start.y) * u - arc,
+      };
+    }
+
+    const dtClick = nowSec - lastClickAtRef.current;
+    setCursorUi({
+      x: cursorPosRef.current.x,
+      y: cursorPosRef.current.y,
+      clicking: dtClick >= -0.04 && dtClick <= 0.14,
+      ripple: dtClick >= 0 && dtClick <= 0.36 ? dtClick / 0.36 : -1,
+    });
   }, []);
 
   const stepClock = useCallback(() => {
@@ -131,21 +456,23 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     const dt = Math.min(0.12, Math.max(0, (now - lastWallMsRef.current) / 1000));
     lastWallMsRef.current = now;
 
-    const prevSec = currentTimeRef.current;
-    const nextSec = Math.min(TRAILER_DURATION, prevSec + dt);
+    const nextSec = Math.min(TRAILER_DURATION, currentTimeRef.current + dt);
     currentTimeRef.current = nextSec;
 
-    // Trigger every sound effect whose timestamp falls in (prevSec, nextSec]
-    const cues = getTriggeredSfxCues(prevSec, nextSec);
-    if (cues.length > 0) {
-      const engine = getAudioEngine();
-      for (const sfx of cues) {
-        engine.play(sfx);
+    TRAILER_SCRIPT.forEach((step, idx) => {
+      if (!executedStepsRef.current.has(idx) && nextSec >= step.atSec) {
+        executedStepsRef.current.add(idx);
+        executeStep(step, nextSec);
       }
-    }
+    });
 
-    drawAt(nextSec);
+    updateCursorGlide(nextSec);
     setCurrentTime(nextSec);
+
+    if (isRecordingRef.current) {
+      compositeRecordingFrame(nextSec);
+      void captureRealDomFrame();
+    }
 
     if (nextSec >= TRAILER_DURATION) {
       isPlayingRef.current = false;
@@ -153,14 +480,31 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       if (isRecordingRef.current) {
         stopRecordingInternal(false);
       }
-      return;
     }
-  }, [drawAt, getAudioEngine, stopRecordingInternal]);
+  }, [executeStep, updateCursorGlide, compositeRecordingFrame, captureRealDomFrame, stopRecordingInternal]);
 
-  // Animation loop while modal is open & playing
+  // Start playback automatically when opened
   useEffect(() => {
     if (!isOpen) return;
-    drawAt(currentTimeRef.current);
+
+    executedStepsRef.current = new Set();
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+    setCurrentLabel('Inicio y Chats');
+    cursorPosRef.current = {
+      x: Math.round(window.innerWidth * 0.5),
+      y: Math.round(window.innerHeight * 0.45),
+    };
+    cursorStartRef.current = { ...cursorPosRef.current, t: 0 };
+    cursorTargetRef.current = { ...cursorPosRef.current, arriveAt: 0 };
+    lastClickAtRef.current = -10;
+    onResetAppForTrailer();
+
+    const engine = getAudioEngine();
+    engine.ensureInitialized();
+    lastWallMsRef.current = performance.now();
+    isPlayingRef.current = true;
+    setIsPlaying(true);
 
     const loop = () => {
       if (isPlayingRef.current) {
@@ -176,9 +520,8 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
         rafRef.current = null;
       }
     };
-  }, [isOpen, drawAt, stepClock]);
+  }, [isOpen, getAudioEngine, onResetAppForTrailer, stepClock]);
 
-  // Cleanup when modal closes or unmounts
   useEffect(() => {
     if (!isOpen) {
       isPlayingRef.current = false;
@@ -200,54 +543,40 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
 
   useEffect(() => {
     return () => {
-      if (downloadReadyUrl) {
-        URL.revokeObjectURL(downloadReadyUrl);
-      }
+      if (downloadReadyUrl) URL.revokeObjectURL(downloadReadyUrl);
     };
   }, [downloadReadyUrl]);
 
+  const handleRestart = useCallback(() => {
+    if (isRecordingRef.current) return;
+    getAudioEngine().ensureInitialized();
+    executedStepsRef.current = new Set();
+    currentTimeRef.current = 0;
+    setCurrentTime(0);
+    setCurrentLabel('Inicio y Chats');
+    lastClickAtRef.current = -10;
+    onResetAppForTrailer();
+    lastWallMsRef.current = performance.now();
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+  }, [getAudioEngine, onResetAppForTrailer]);
+
   const handleTogglePlay = useCallback(() => {
     if (isRecordingRef.current) return;
-    const engine = getAudioEngine();
-    engine.ensureInitialized();
-
+    getAudioEngine().ensureInitialized();
     if (isPlayingRef.current) {
       isPlayingRef.current = false;
       setIsPlaying(false);
     } else {
-      if (currentTimeRef.current >= TRAILER_DURATION - 0.05) {
-        currentTimeRef.current = 0;
-        setCurrentTime(0);
-        drawAt(0);
+      if (currentTimeRef.current >= TRAILER_DURATION - 0.1) {
+        handleRestart();
+        return;
       }
       lastWallMsRef.current = performance.now();
       isPlayingRef.current = true;
       setIsPlaying(true);
     }
-  }, [drawAt, getAudioEngine]);
-
-  const handleRestart = useCallback(() => {
-    if (isRecordingRef.current) return;
-    getAudioEngine().ensureInitialized();
-    currentTimeRef.current = 0;
-    setCurrentTime(0);
-    drawAt(0);
-    lastWallMsRef.current = performance.now();
-    isPlayingRef.current = true;
-    setIsPlaying(true);
-  }, [drawAt, getAudioEngine]);
-
-  const handleSeek = useCallback(
-    (targetSec: number) => {
-      if (isRecordingRef.current) return;
-      const clamped = Math.max(0, Math.min(TRAILER_DURATION, targetSec));
-      currentTimeRef.current = clamped;
-      setCurrentTime(clamped);
-      lastWallMsRef.current = performance.now();
-      drawAt(clamped);
-    },
-    [drawAt]
-  );
+  }, [getAudioEngine, handleRestart]);
 
   const handleToggleMute = useCallback(() => {
     const next = !isMuted;
@@ -255,17 +584,15 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     getAudioEngine().setMuted(next);
   }, [isMuted, getAudioEngine]);
 
-  const handleStartDownload = useCallback(() => {
+  const handleStartDownload = useCallback(async () => {
     setDownloadError(null);
-
     if (downloadReadyUrl) {
       triggerBlobDownload(downloadReadyUrl, downloadExt);
       return;
     }
 
-    const canvas = canvasRef.current;
-    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      setDownloadError('Tu navegador no soporta grabación de video directa. Prueba desde Chrome o Edge.');
+    if (typeof MediaRecorder === 'undefined') {
+      setDownloadError('Tu navegador no soporta descarga directa de video.');
       return;
     }
 
@@ -273,31 +600,44 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       const engine = getAudioEngine();
       engine.ensureInitialized();
 
-      // Reset to 0:00 and draw initial frame cleanly
+      // Prepare crisp 1280x720 offscreen canvas for capturing the REAL PidgeX DOM
+      const recCanvas = document.createElement('canvas');
+      recCanvas.width = 1280;
+      recCanvas.height = 720;
+      recordCanvasRef.current = recCanvas;
+      latestDomFrameRef.current = null;
+
+      // Reset real app back to 0:00 before starting capture
+      executedStepsRef.current = new Set();
       currentTimeRef.current = 0;
       setCurrentTime(0);
-      drawAt(0);
+      setCurrentLabel('Inicio y Chats');
+      lastClickAtRef.current = -10;
+      onResetAppForTrailer();
 
-      const videoStream = canvas.captureStream(30);
+      // Wait briefly for Chats view to settle, then grab initial real DOM frame
+      await new Promise((r) => window.setTimeout(r, 150));
+      isRecordingRef.current = true;
+      await captureRealDomFrame();
+      compositeRecordingFrame(0);
+
+      const videoStream = recCanvas.captureStream(30);
       const audioStream = engine.getRecordingStream();
-      const combinedTracks: MediaStreamTrack[] = [
+      const tracks: MediaStreamTrack[] = [
         ...videoStream.getVideoTracks(),
         ...(audioStream ? audioStream.getAudioTracks() : []),
       ];
-      const combinedStream = new MediaStream(combinedTracks);
+      const combinedStream = new MediaStream(tracks);
 
       const { mimeType, ext } = pickSupportedRecorderMime();
       setDownloadExt(ext);
-
-      const recorderOptions: MediaRecorderOptions = {
+      const options: MediaRecorderOptions = {
         videoBitsPerSecond: 3_500_000,
         audioBitsPerSecond: 128_000,
       };
-      if (mimeType) {
-        recorderOptions.mimeType = mimeType;
-      }
+      if (mimeType) options.mimeType = mimeType;
 
-      const recorder = new MediaRecorder(combinedStream, recorderOptions);
+      const recorder = new MediaRecorder(combinedStream, options);
       recordedChunksRef.current = [];
       recordingCancelledRef.current = false;
 
@@ -323,15 +663,13 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
 
       recorder.onerror = () => {
         stopRecordingInternal(true);
-        setDownloadError('No se pudo completar la exportación del video.');
+        setDownloadError('No se pudo completar la grabación del video.');
       };
 
       recorderRef.current = recorder;
-      isRecordingRef.current = true;
       setIsRecording(true);
       recorder.start(250);
 
-      // Start playback in lockstep with recording (background interval keeps 30fps alive even if tab loses focus)
       lastWallMsRef.current = performance.now();
       isPlayingRef.current = true;
       setIsPlaying(true);
@@ -343,209 +681,176 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
         }
       }, 33);
     } catch (err) {
-      console.error('Error starting trailer download:', err);
+      console.error('Error recording real-DOM trailer:', err);
       stopRecordingInternal(true);
-      setDownloadError('No se pudo iniciar la grabación de video en este dispositivo.');
+      setDownloadError('No se pudo iniciar la grabación de video.');
     }
   }, [
     downloadReadyUrl,
     downloadExt,
-    drawAt,
     getAudioEngine,
+    onResetAppForTrailer,
+    captureRealDomFrame,
+    compositeRecordingFrame,
     stepClock,
     stopRecordingInternal,
     triggerBlobDownload,
   ]);
 
+  const handleCloseAll = useCallback(() => {
+    if (isRecordingRef.current) {
+      stopRecordingInternal(true);
+    }
+    isPlayingRef.current = false;
+    setIsPlaying(false);
+    onRestoreAfterTrailer();
+    onClose();
+  }, [stopRecordingInternal, onRestoreAfterTrailer, onClose]);
+
   if (!isOpen) return null;
 
-  const activeChapter =
-    TRAILER_CHAPTERS.find((c) => currentTime >= c.startSec && currentTime < c.endSec) ||
-    TRAILER_CHAPTERS[TRAILER_CHAPTERS.length - 1];
   const progressPct = Math.min(100, (currentTime / TRAILER_DURATION) * 100);
 
   return (
-    <div
-      className="fixed inset-0 z-[120] bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="app-trailer-title"
-    >
+    <>
+      {/* Live Real OS Mouse Cursor gliding over the ACTUAL PidgeX App */}
       <div
-        className={`w-full max-w-5xl rounded-2xl border overflow-hidden shadow-2xl flex flex-col ${
-          isNightMode
-            ? 'bg-[#121722] border-white/10 text-[#eef2f8]'
-            : 'bg-white border-slate-200 text-slate-900'
-        }`}
+        data-trailer-ignore="true"
+        className="fixed inset-0 z-[210] pointer-events-none select-none overflow-hidden"
       >
-        {/* Modal Header */}
+        {cursorUi.ripple >= 0 && cursorUi.ripple <= 1 && (
+          <div
+            className="fixed rounded-full border-2 border-[#0284c7]"
+            style={{
+              left: cursorUi.x,
+              top: cursorUi.y,
+              width: 14 + cursorUi.ripple * 34,
+              height: 14 + cursorUi.ripple * 34,
+              transform: 'translate(-50%, -50%)',
+              opacity: (1 - cursorUi.ripple) * 0.7,
+            }}
+          />
+        )}
+
+        <svg
+          width="26"
+          height="28"
+          viewBox="0 0 26 28"
+          className="fixed drop-shadow-md"
+          style={{
+            left: cursorUi.x,
+            top: cursorUi.y,
+            transform: cursorUi.clicking ? 'scale(0.88)' : 'scale(1)',
+            transformOrigin: 'top left',
+            transition: 'transform 80ms ease-out',
+          }}
+        >
+          <path
+            d="M2 2 L2 23 L7.5 18 L12 26 L15 24.5 L10.8 16.5 L18 16.5 Z"
+            fill="#ffffff"
+            stroke="#0f172a"
+            strokeWidth="1.8"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+
+      {/* Compact Floating Control Bar — Marked data-trailer-ignore="true" so it NEVER appears in downloaded video */}
+      <div
+        data-trailer-ignore="true"
+        className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[205] w-[calc(100%-1.5rem)] max-w-2xl"
+      >
         <div
-          className={`px-5 py-4 border-b flex items-center justify-between gap-4 ${
-            isNightMode ? 'border-white/10' : 'border-slate-200'
+          className={`rounded-2xl border shadow-2xl px-3.5 py-2.5 backdrop-blur-xl flex flex-col gap-2 ${
+            isNightMode
+              ? 'bg-[#101520]/95 border-white/15 text-[#eef2f8]'
+              : 'bg-white/95 border-slate-200 text-slate-900'
           }`}
         >
-          <div className="min-w-0">
-            <h2 id="app-trailer-title" className="text-base sm:text-lg font-bold truncate">
-              Tráiler de PidgeX
-            </h2>
-            <p className={`text-xs mt-0.5 truncate ${isNightMode ? 'text-[#94a3b8]' : 'text-slate-500'}`}>
-              Recorrido real con mouse · 1:30 · {activeChapter.label}
-            </p>
+          {/* Thin Progress Line */}
+          <div className="w-full h-1.5 rounded-full overflow-hidden bg-slate-500/20">
+            <div
+              className="h-full bg-[#0284c7] transition-all duration-150"
+              style={{ width: `${progressPct}%` }}
+            />
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (isRecordingRef.current) stopRecordingInternal(true);
-              onClose();
-            }}
-            aria-label="Cerrar tráiler"
-            className={`min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
-              isNightMode
-                ? 'hover:bg-white/10 text-slate-300'
-                : 'hover:bg-slate-100 text-slate-600'
-            }`}
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* 16:9 Screen-Recording Video Stage */}
-        <div className="relative w-full bg-[#0b0f17] aspect-video select-none">
-          <canvas
-            ref={canvasRef}
-            width={TRAILER_WIDTH}
-            height={TRAILER_HEIGHT}
-            onClick={handleTogglePlay}
-            className="w-full h-full block cursor-pointer"
-          />
-
-          {/* Clean Initial Play Overlay (shown only before first play) */}
-          {!isPlaying && currentTime === 0 && !isRecording && (
-            <button
-              type="button"
-              onClick={handleTogglePlay}
-              className="absolute inset-0 bg-black/30 hover:bg-black/20 transition-colors flex flex-col items-center justify-center gap-3 cursor-pointer"
-              aria-label="Reproducir tráiler"
-            >
-              <span className="w-16 h-16 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white flex items-center justify-center shadow-xl">
-                <Play className="w-7 h-7 fill-white ml-1" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Timecode & Current Live Feature */}
+            <div className="flex items-center gap-2 min-w-0 text-xs">
+              <span className="font-mono tabular-nums font-bold text-[#0284c7] shrink-0">
+                {formatTime(currentTime)} / 1:30
               </span>
-              <span className="px-3.5 py-1.5 rounded-lg bg-black/75 text-white text-xs font-semibold">
-                Reproducir recorrido completo (1:30)
+              <span aria-hidden="true" className="opacity-40">
+                ·
               </span>
-            </button>
-          )}
-        </div>
-
-        {/* Controls & Export Bar */}
-        <div className="p-4 sm:p-5 flex flex-col gap-4">
-          {/* Seekable Timeline */}
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-xs font-mono tabular-nums">
-              <span className={isNightMode ? 'text-slate-300' : 'text-slate-700'}>
-                {formatTime(currentTime)}
-              </span>
-              <span className={isNightMode ? 'text-slate-400' : 'text-slate-500'}>
-                1:30
+              <span className="font-medium truncate max-w-[160px] sm:max-w-[220px]">
+                {currentLabel}
               </span>
             </div>
 
-            <div className="relative flex items-center">
-              <input
-                type="range"
-                min={0}
-                max={TRAILER_DURATION}
-                step={0.1}
-                value={currentTime}
-                disabled={isRecording}
-                onChange={(e) => handleSeek(Number(e.target.value))}
-                aria-label="Línea de tiempo del tráiler"
-                className="w-full h-2 rounded-lg accent-[#0284c7] cursor-pointer disabled:cursor-not-allowed"
-              />
-            </div>
-
-            {isRecording && (
-              <div className="w-full h-1 rounded-full overflow-hidden bg-slate-700/30">
-                <div
-                  className="h-full bg-[#0284c7] transition-all duration-150"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Primary Video Controls + Download Action */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            {/* Controls */}
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 onClick={handleTogglePlay}
                 disabled={isRecording}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title={isPlaying ? 'Pausar' : 'Reproducir'}
+                className="min-h-[36px] px-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isPlaying ? 'Pausar' : currentTime >= TRAILER_DURATION ? 'Ver de nuevo' : 'Reproducir'}</span>
+                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{isPlaying ? 'Pausar' : 'Play'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleRestart}
                 disabled={isRecording}
-                title="Reiniciar desde 0:00"
-                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                title="Reiniciar tráiler"
+                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer disabled:opacity-50 ${
                   isNightMode
-                    ? 'bg-[#1b2230] hover:bg-[#242e40] border-white/10 text-slate-200'
-                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    ? 'border-white/10 hover:bg-white/10 text-slate-200'
+                    : 'border-slate-200 hover:bg-slate-100 text-slate-700'
                 }`}
               >
-                <RotateCcw className="w-4 h-4" />
-                <span className="hidden sm:inline">Reiniciar</span>
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
 
               <button
                 type="button"
                 onClick={handleToggleMute}
-                title={isMuted ? 'Activar sonido' : 'Silenciar bocinas'}
-                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                title={isMuted ? 'Activar sonido' : 'Silenciar'}
+                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer ${
                   isNightMode
-                    ? 'bg-[#1b2230] hover:bg-[#242e40] border-white/10 text-slate-200'
-                    : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700'
+                    ? 'border-white/10 hover:bg-white/10 text-slate-200'
+                    : 'border-slate-200 hover:bg-slate-100 text-slate-700'
                 }`}
               >
-                {isMuted ? <VolumeX className="w-4 h-4 text-amber-500" /> : <Volume2 className="w-4 h-4" />}
-                <span className="hidden sm:inline">{isMuted ? 'Silenciado' : 'Sonido'}</span>
+                {isMuted ? (
+                  <VolumeX className="w-3.5 h-3.5 text-amber-500" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
               </button>
-            </div>
 
-            <div className="flex items-center gap-2">
               {isRecording ? (
-                <>
-                  <span className="text-xs font-mono tabular-nums flex items-center gap-2 text-[#0284c7] font-semibold">
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Grabando video {formatTime(currentTime)} / 1:30</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopRecordingInternal(true);
-                      isPlayingRef.current = false;
-                      setIsPlaying(false);
-                    }}
-                    className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                      isNightMode
-                        ? 'border-white/15 text-slate-300 hover:bg-white/10'
-                        : 'border-slate-300 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    Cancelar
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopRecordingInternal(true);
+                    isPlayingRef.current = false;
+                    setIsPlaying(false);
+                  }}
+                  className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Grabando... Cancelar</span>
+                </button>
               ) : (
                 <button
                   type="button"
                   onClick={handleStartDownload}
-                  className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                     downloadReadyUrl
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                       : isNightMode
@@ -555,49 +860,39 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
                 >
                   {downloadReadyUrl ? (
                     <>
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>Guardar video ({downloadExt.toUpperCase()})</span>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Guardar ({downloadExt.toUpperCase()})</span>
                     </>
                   ) : (
                     <>
-                      <Download className="w-4 h-4" />
-                      <span>Descargar video (1:30)</span>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Descargar (1:30)</span>
                     </>
                   )}
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={handleCloseAll}
+                title="Salir del tráiler"
+                aria-label="Salir del tráiler"
+                className={`min-h-[36px] min-w-[36px] rounded-xl border flex items-center justify-center cursor-pointer ${
+                  isNightMode
+                    ? 'border-white/10 hover:bg-white/10 text-slate-200'
+                    : 'border-slate-200 hover:bg-slate-100 text-slate-700'
+                }`}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
           {downloadError && (
-            <p className="text-xs text-red-500 font-medium">{downloadError}</p>
+            <p className="text-[11px] text-red-500 font-medium">{downloadError}</p>
           )}
-
-          {/* Clean Chapter Jump Controls */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {TRAILER_CHAPTERS.map((chap) => {
-              const isCurrent = activeChapter.id === chap.id;
-              return (
-                <button
-                  key={chap.id}
-                  type="button"
-                  disabled={isRecording}
-                  onClick={() => handleSeek(chap.startSec)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
-                    isCurrent
-                      ? 'bg-[#0284c7] text-white'
-                      : isNightMode
-                      ? 'bg-[#1b2230] text-slate-300 hover:bg-[#242e40]'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {chap.label}
-                </button>
-              );
-            })}
-          </div>
         </div>
       </div>
-    </div>
+    </>
   );
 };

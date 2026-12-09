@@ -420,6 +420,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
           }`}
         >
           <button
+            data-trailer-id="settings-tab-profile"
             onClick={() => {
               ringtoneManager.stopPreview();
               setPlayingPreviewId(null);
@@ -436,6 +437,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
             Perfil
           </button>
           <button
+            data-trailer-id="settings-tab-device"
             onClick={() => {
               ringtoneManager.stopPreview();
               setPlayingPreviewId(null);
@@ -453,6 +455,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
             <span>Dispositivo</span>
           </button>
           <button
+            data-trailer-id="settings-tab-sounds"
             onClick={() => {
               setActiveTab('sounds');
             }}
@@ -468,6 +471,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
             <span>Notificaciones</span>
           </button>
           <button
+            data-trailer-id="settings-tab-account"
             onClick={() => {
               ringtoneManager.stopPreview();
               setPlayingPreviewId(null);

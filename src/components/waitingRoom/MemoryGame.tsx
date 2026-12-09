@@ -153,6 +153,7 @@ export const MemoryGame: React.FC<MemoryGameProps> = ({ onBack }) => {
       {/* Header controls */}
       <div className="flex items-center justify-between w-full mb-3">
         <button
+          data-trailer-id="mem-back-btn"
           onClick={onBack}
           className="flex items-center gap-1 text-xs font-bold text-[#8d90a0] hover:text-white px-2.5 py-1.5 rounded-xl bg-[#1c2028] border border-white/5 cursor-pointer"
         >
@@ -216,6 +217,7 @@ export const MemoryGame: React.FC<MemoryGameProps> = ({ onBack }) => {
             return (
               <button
                 key={card.id}
+                data-trailer-id={`mem-card-${idx}`}
                 onClick={() => handleCardClick(idx)}
                 disabled={card.isMatched || isWon}
                 className={`relative rounded-2xl flex items-center justify-center font-bold transition-all duration-300 transform perspective-1000 cursor-pointer ${
