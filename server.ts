@@ -388,18 +388,20 @@ app.get("/api/trailer/video", (req, res) => {
     return res.status(404).send("Trailer video not found");
   }
   res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "public, max-age=3600");
   return res.sendFile(filePath);
 });
 
-// API: Instant direct download of the 1:30 MP4 trailer into Downloads / Files / Gallery
+// API: Instant direct download of the 1:30 1080p YouTube-ready MP4 trailer into Downloads / Files / Gallery
 app.get("/api/trailer/download", (_req, res) => {
   const filePath = resolveTrailerFilePath();
   if (!filePath) {
     return res.status(404).json({ error: "Trailer video not found" });
   }
   res.setHeader("Content-Type", "video/mp4");
-  res.setHeader("Content-Disposition", 'attachment; filename="PidgeX-Trailer-1m30s.mp4"');
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Disposition", 'attachment; filename="PidgeX-Trailer-YouTube-1080p.mp4"');
   res.setHeader("Cache-Control", "no-store");
   return res.sendFile(filePath);
 });

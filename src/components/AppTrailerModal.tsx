@@ -2,9 +2,8 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { X, Volume2, VolumeX, Download, Share2, CheckCircle2, Loader2 } from 'lucide-react';
 
 export const TRAILER_DURATION = 90; // Exact 1:30
-const TRAILER_VIDEO_URL = '/api/trailer/video';
-const TRAILER_DOWNLOAD_URL = '/api/trailer/download';
-const TRAILER_FILENAME = 'PidgeX-Trailer-1m30s.mp4';
+const TRAILER_SOURCES = ['/api/trailer/video', '/pidgex-trailer.mp4'];
+const TRAILER_FILENAME = 'PidgeX-Trailer-YouTube-1080p.mp4';
 
 interface AppTrailerModalProps {
   isOpen: boolean;
@@ -27,6 +26,69 @@ function isMobileOrTablet(): boolean {
   );
 }
 
+// Strictly verifies binary MP4 header ("ftyp" at bytes 4..7) so HTML or app files can NEVER be downloaded
+function isValidMp4Buffer(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 65536) return false;
+  const header = new Uint8Array(buffer, 0, 12);
+  return header[4] === 0x66 && header[5] === 0x74 && header[6] === 0x79 && header[7] === 0x70;
+}
+
+// Module-level cache so the verified MP4 Blob is fetched only once per session and downloads in 0ms
+let cachedMp4Blob: Blob | null = null;
+let cachedMp4BlobUrl: string | null = null;
+let inflightMp4Promise: Promise<{ blob: Blob; url: string }> | null = null;
+
+async function fetchVerifiedMp4Video(): Promise<{ blob: Blob; url: string }> {
+  if (cachedMp4Blob && cachedMp4BlobUrl) {
+    return { blob: cachedMp4Blob, url: cachedMp4BlobUrl };
+  }
+  if (inflightMp4Promise) {
+    return inflightMp4Promise;
+  }
+
+  inflightMp4Promise = (async () => {
+    for (const src of TRAILER_SOURCES) {
+      try {
+        const res = await fetch(src, {
+          method: 'GET',
+          headers: { Accept: 'video/mp4,*/*' },
+          cache: 'force-cache',
+        });
+        if (!res.ok) continue;
+        const buf = await res.arrayBuffer();
+        if (!isValidMp4Buffer(buf)) continue;
+
+        const blob = new Blob([buf], { type: 'video/mp4' });
+        const url = URL.createObjectURL(blob);
+        cachedMp4Blob = blob;
+        cachedMp4BlobUrl = url;
+        return { blob, url };
+      } catch {
+        // Try next source
+      }
+    }
+    throw new Error('mp4_not_available');
+  })();
+
+  try {
+    return await inflightMp4Promise;
+  } finally {
+    inflightMp4Promise = null;
+  }
+}
+
+function triggerPureMp4BlobDownload(blobUrl: string) {
+  const a = document.createElement('a');
+  a.href = blobUrl;
+  a.download = TRAILER_FILENAME;
+  a.type = 'video/mp4';
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   isOpen,
   onClose,
@@ -36,15 +98,19 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(TRAILER_DURATION);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isDownloading, setIsDownloading] = useState<boolean>(false);
   const [isSavingGallery, setIsSavingGallery] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [canShareGallery, setCanShareGallery] = useState<boolean>(false);
 
-  // Detect mobile native Share-to-Gallery support (iOS Photos / Android Gallery)
+  // Immediately preload & verify the pure binary .mp4 video in memory as soon as the modal opens
   useEffect(() => {
     if (!isOpen) return;
     setSaveFeedback(null);
     setCurrentTime(0);
+
+    void fetchVerifiedMp4Video().catch(() => {});
+
     try {
       const dummy = new File([new Uint8Array([0])], TRAILER_FILENAME, { type: 'video/mp4' });
       const supported =
@@ -73,7 +139,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       try {
         await video.play();
       } catch {
-        // Fallback if browser blocks unmuted autoplay: start immediately muted so video never stalls
         video.muted = true;
         setIsMuted(true);
         try {
@@ -86,7 +151,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
 
     void startPlayback();
 
-    // Prevent keyboard shortcuts (Space, ArrowLeft/Right, K, M, etc.) from pausing or scrubbing the video
     const blockKeys = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -107,7 +171,6 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     };
   }, [isOpen, onClose]);
 
-  // If browser or OS pauses the locked video unexpectedly while open, resume automatically
   const handleUnexpectedPause = useCallback(() => {
     const video = videoRef.current;
     if (!isOpen || !video || video.ended) return;
@@ -125,28 +188,37 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
     }
   }, [isMuted]);
 
-  // INSTANT direct download to PC/Mac/Android Downloads folder (zero waiting!)
-  const handleInstantDownload = useCallback(() => {
+  // Downloads ONLY the verified binary .mp4 video file directly from memory (NEVER HTML / NEVER the app!)
+  const handleInstantDownload = useCallback(async () => {
     setSaveFeedback(null);
-    const a = document.createElement('a');
-    a.href = `${TRAILER_DOWNLOAD_URL}?t=${Date.now()}`;
-    a.download = TRAILER_FILENAME;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setSaveFeedback('Descargando ahora en tu carpeta de Descargas / Archivos.');
-  }, []);
 
-  // Save straight into iPhone Photos / Android Gallery via native Share sheet
+    // Fast path: already preloaded in memory -> instant synchronous .mp4 download!
+    if (cachedMp4BlobUrl && cachedMp4Blob) {
+      triggerPureMp4BlobDownload(cachedMp4BlobUrl);
+      setSaveFeedback(`Video descargado: ${TRAILER_FILENAME} (solo el video MP4 1080p)`);
+      return;
+    }
+
+    if (isDownloading) return;
+    setIsDownloading(true);
+    try {
+      const { url } = await fetchVerifiedMp4Video();
+      triggerPureMp4BlobDownload(url);
+      setSaveFeedback(`Video descargado: ${TRAILER_FILENAME} (solo el video MP4 1080p)`);
+    } catch {
+      setSaveFeedback('No se pudo descargar el archivo MP4. Intenta nuevamente.');
+    } finally {
+      setIsDownloading(false);
+    }
+  }, [isDownloading]);
+
+  // Save ONLY the .mp4 video straight into iPhone Photos / Android Gallery via native Share sheet
   const handleSaveToGallery = useCallback(async () => {
     if (isSavingGallery) return;
     setIsSavingGallery(true);
     setSaveFeedback(null);
     try {
-      const res = await fetch(TRAILER_VIDEO_URL);
-      if (!res.ok) throw new Error('download_failed');
-      const blob = await res.blob();
+      const { blob, url } = await fetchVerifiedMp4Video();
       const file = new File([blob], TRAILER_FILENAME, { type: 'video/mp4' });
       if (
         typeof navigator !== 'undefined' &&
@@ -156,21 +228,25 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
       ) {
         await navigator.share({
           files: [file],
-          title: 'Tráiler PidgeX (1:30)',
-          text: 'Guardar video en tu galería o archivos',
+          title: 'Tráiler PidgeX (1080p MP4)',
+          text: 'Guardar solo el video MP4 en tu galería',
         });
-        setSaveFeedback('Listo: elige "Guardar video" para tenerlo en tu galería.');
+        setSaveFeedback('Listo: elige "Guardar video" para tener el MP4 en tu galería.');
       } else {
-        handleInstantDownload();
+        triggerPureMp4BlobDownload(url);
+        setSaveFeedback(`Video descargado: ${TRAILER_FILENAME}`);
       }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
-        handleInstantDownload();
+        if (cachedMp4BlobUrl) {
+          triggerPureMp4BlobDownload(cachedMp4BlobUrl);
+          setSaveFeedback(`Video descargado: ${TRAILER_FILENAME}`);
+        }
       }
     } finally {
       setIsSavingGallery(false);
     }
-  }, [isSavingGallery, handleInstantDownload]);
+  }, [isSavingGallery]);
 
   if (!isOpen) return null;
 
@@ -191,7 +267,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
             : 'bg-white border-slate-200 text-slate-900'
         }`}
       >
-        {/* Pinned Top Header — always visible with instant Download button */}
+        {/* Pinned Top Header — always visible with instant MP4 Download button */}
         <div
           className={`shrink-0 flex items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b ${
             isNightMode ? 'border-white/10' : 'border-slate-200'
@@ -212,7 +288,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
                   isNightMode ? 'text-slate-400' : 'text-slate-500'
                 }`}
               >
-                Chats, stickers con audio, juegos reales, tienda, noticias y ajustes
+                Solo archivo de video MP4 · YouTube Full HD 1080p (16:9 · H.264 + AAC 48 kHz)
               </p>
             </div>
           </div>
@@ -221,10 +297,15 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
             <button
               type="button"
               onClick={handleInstantDownload}
-              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shadow-sm"
+              disabled={isDownloading}
+              className="min-h-[38px] px-3 sm:px-3.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shadow-sm"
             >
-              <Download className="w-4 h-4 shrink-0" />
-              <span>Descargar</span>
+              {isDownloading ? (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              ) : (
+                <Download className="w-4 h-4 shrink-0" />
+              )}
+              <span>{isDownloading ? 'Bajando MP4...' : 'Descargar MP4'}</span>
             </button>
 
             <button
@@ -249,7 +330,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
         >
           <video
             ref={videoRef}
-            src={TRAILER_VIDEO_URL}
+            src={TRAILER_SOURCES[0]}
             autoPlay
             playsInline
             loop
@@ -303,7 +384,7 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
               {formatTime(currentTime)} / {formatTime(totalDur)}
             </span>
 
-            {/* Sound & Instant Download Actions */}
+            {/* Sound & Instant Pure MP4 Video Download Actions */}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -348,10 +429,19 @@ export const AppTrailerModal: React.FC<AppTrailerModalProps> = ({
               <button
                 type="button"
                 onClick={handleInstantDownload}
-                className="min-h-[40px] px-4 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shadow-sm"
+                disabled={isDownloading}
+                className="min-h-[40px] px-4 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shadow-sm"
               >
-                <Download className="w-4 h-4" />
-                <span>Descargar video (.mp4)</span>
+                {isDownloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                <span>
+                  {isDownloading
+                    ? 'Descargando video MP4...'
+                    : 'Descargar solo el video (.mp4 · 1080p)'}
+                </span>
               </button>
             </div>
           </div>

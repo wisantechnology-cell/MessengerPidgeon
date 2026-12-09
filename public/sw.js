@@ -1,5 +1,5 @@
 // PidgeX Progressive Web App Service Worker with WhatsApp-Style Push Calls & Native OS Sound Notifications
-const CACHE_NAME = 'pidgex-pwa-v9';
+const CACHE_NAME = 'pidgex-pwa-v10';
 const DEFAULT_ICON = '/assets/aistudio/Logo_de_PidgeX_5e3aa7b3.PNG';
 
 self.addEventListener('install', () => {
@@ -28,6 +28,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/@') ||
     url.pathname.startsWith('/src') ||
     url.pathname.startsWith('/node_modules') ||
+    url.pathname.endsWith('.mp4') ||
     url.hostname.includes('firestore') ||
     url.hostname.includes('googleapis') ||
     url.hostname.includes('google') ||
