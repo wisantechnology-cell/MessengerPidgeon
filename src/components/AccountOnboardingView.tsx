@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   LogIn,
   UserPlus,
+  Film,
 } from 'lucide-react';
 import { BirdLogo } from './BirdLogo';
 import { PRESET_AVATARS } from '../utils/avatarUtils';
@@ -61,6 +62,7 @@ interface AccountOnboardingViewProps {
   currentChats?: Chat[];
   currentUser?: UserProfile;
   isNightMode?: boolean;
+  onOpenTrailer?: () => void;
 }
 
 type OnboardingMode = 'choice' | 'create' | 'existing';
@@ -163,6 +165,7 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
   currentChats,
   currentUser,
   isNightMode = false,
+  onOpenTrailer,
 }) => {
   const [mode, setMode] = useState<OnboardingMode>('choice');
 
@@ -606,6 +609,21 @@ export const AccountOnboardingView: React.FC<AccountOnboardingViewProps> = ({
               </span>
               <ArrowRight className="w-4 h-4 shrink-0 text-[#0284c7] dark:text-[#38bdf8]" />
             </button>
+
+            {onOpenTrailer && (
+              <button
+                type="button"
+                onClick={onOpenTrailer}
+                className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                  isNightMode
+                    ? 'bg-transparent hover:bg-white/5 border-white/10 text-slate-300'
+                    : 'bg-transparent hover:bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <Film className="w-4 h-4 text-[#0284c7]" />
+                <span>Ver y descargar tráiler de PidgeX (1:30)</span>
+              </button>
+            )}
           </div>
 
           <div

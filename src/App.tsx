@@ -98,6 +98,7 @@ import {
 import { registerPushSubscription } from './utils/pushManager';
 import { unlockCallAudio } from './utils/callAudioBridge';
 import { SecretAdminModal } from './components/SecretAdminModal';
+import { AppTrailerModal } from './components/AppTrailerModal';
 
 export { getCleanPhone, phonesMatch };
 
@@ -492,6 +493,7 @@ export default function App() {
   const [isClassicMode, setIsClassicMode] = useState<boolean>(localStorage.getItem('pidge_classic_mode') === 'true');
   const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(false);
   const [isTourOpen, setIsTourOpen] = useState<boolean>(false);
+  const [isTrailerOpen, setIsTrailerOpen] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
   const [isAppLoading, setIsAppLoading] = useState<boolean>(true);
   const [isAccountRegistered, setIsAccountRegistered] = useState<boolean>(() => {
@@ -5137,6 +5139,7 @@ export default function App() {
           currentChats={sessionSignedOutRef.current ? undefined : chats}
           currentUser={sessionSignedOutRef.current ? undefined : user}
           isNightMode={isNightMode}
+          onOpenTrailer={() => setIsTrailerOpen(true)}
         />
       ) : (
       <div className="relative z-10 min-h-screen w-full flex flex-col">
@@ -5288,6 +5291,7 @@ export default function App() {
                     onOpenContactProfile={(c) => setSelectedContactForProfile(c)}
                     onOpenLocalRadar={() => setIsLocalRadarOpen(true)}
                     onOpenInstallModal={() => setIsInstallModalOpen(true)}
+                    onOpenTrailer={() => setIsTrailerOpen(true)}
                     onOpenAddFriend={() => setIsAddFriendModalOpen(true)}
                     isClassicMode={isClassicMode}
                   />
@@ -5424,6 +5428,7 @@ export default function App() {
                   onOpenInstallModal={() => setIsInstallModalOpen(true)}
                   onSelectWallpaper={(wpId, customUrl) => handleSelectWallpaper(wpId, customUrl)}
                   onOpenSecretVault={isSecretAdmin ? () => setIsSecretAdminModalOpen(true) : undefined}
+                  onOpenTrailer={() => setIsTrailerOpen(true)}
                 />
               </div>
             )}
@@ -5604,6 +5609,13 @@ export default function App() {
         )}
       </div>
       )}
+
+      {/* 1:30 Screen-Recording App Trailer Modal (available both before and after login) */}
+      <AppTrailerModal
+        isOpen={isTrailerOpen}
+        onClose={() => setIsTrailerOpen(false)}
+        isNightMode={isNightMode}
+      />
     </div>
   );
 }

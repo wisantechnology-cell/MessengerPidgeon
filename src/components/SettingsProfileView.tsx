@@ -33,6 +33,7 @@ import {
   BellRing,
   CheckCircle2,
   Download,
+  Film,
 } from 'lucide-react';
 import { UserProfile, Wallpaper } from '../types';
 import { ensurePhoneStartsWith16 } from '../utils/phoneUtils';
@@ -74,6 +75,7 @@ interface SettingsProfileViewProps {
   onOpenInstallModal?: () => void;
   onSelectWallpaper?: (id: string, customUrl?: string) => void;
   onOpenSecretVault?: () => void;
+  onOpenTrailer?: () => void;
 }
 
 export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
@@ -90,6 +92,7 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
   onOpenInstallModal,
   onSelectWallpaper,
   onOpenSecretVault,
+  onOpenTrailer,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'device' | 'sounds' | 'account'>('profile');
   const [name, setName] = useState<string>(user.name || 'USUARIO NUEVO');
@@ -1526,6 +1529,20 @@ export const SettingsProfileView: React.FC<SettingsProfileViewProps> = ({
                 <Compass className="w-4 h-4 text-[#0284c7]" />
                 <span>Recorrido por las funciones</span>
               </button>
+
+              {onOpenTrailer && (
+                <button
+                  onClick={onOpenTrailer}
+                  className={`w-full py-3 px-4 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    isNightMode
+                      ? 'bg-[#161b24] hover:bg-[#1e2430] border-white/10 text-white'
+                      : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
+                  }`}
+                >
+                  <Film className="w-4 h-4 text-[#0284c7]" />
+                  <span>Ver y descargar tráiler (1:30)</span>
+                </button>
+              )}
 
               {onOpenInstallModal && (
                 <button

@@ -9,6 +9,7 @@ import {
   Moon,
   WifiOff,
   Trash2,
+  Film,
 } from 'lucide-react';
 import { Chat, UserProfile, Wallpaper } from '../types';
 import { BirdLogo } from './BirdLogo';
@@ -38,6 +39,7 @@ interface ChatsListViewProps {
   onOpenContactProfile?: (chat: Chat) => void;
   onOpenLocalRadar?: () => void;
   onOpenInstallModal?: () => void;
+  onOpenTrailer?: () => void;
   isClassicMode?: boolean;
 }
 
@@ -56,6 +58,7 @@ export const ChatsListView: React.FC<ChatsListViewProps> = ({
   onUpdateUser,
   onOpenContactProfile,
   onOpenInstallModal,
+  onOpenTrailer,
 }) => {
   const activeFriends = chats.filter((c) => c.isFriend !== false);
   const activeTheme = getActiveMonthlyTheme(user.monthlyTheme);
@@ -114,6 +117,21 @@ export const ChatsListView: React.FC<ChatsListViewProps> = ({
                     <Bell className="w-4 h-4" />
                   )}
                 </button>
+
+                {onOpenTrailer && (
+                  <button
+                    onClick={onOpenTrailer}
+                    title="Ver y descargar tráiler (1:30)"
+                    aria-label="Ver tráiler de la app"
+                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                      isNightMode
+                        ? 'bg-[#1d2536] text-sky-300 hover:bg-[#263147]'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <Film className="w-4 h-4" />
+                  </button>
+                )}
 
                 {onOpenInstallModal && (
                   <button
