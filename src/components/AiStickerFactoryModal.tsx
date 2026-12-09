@@ -351,6 +351,8 @@ export const AiStickerFactoryModal: React.FC<AiStickerFactoryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Cerrar"
+            data-trailer-id="modal-close-btn"
             className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />

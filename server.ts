@@ -370,6 +370,40 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+function resolveTrailerFilePath(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), "public", "pidgex-trailer.mp4"),
+    path.resolve(process.cwd(), "dist", "pidgex-trailer.mp4"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+// API: Stream real PidgeX 1:30 MP4 trailer with byte-range support
+app.get("/api/trailer/video", (req, res) => {
+  const filePath = resolveTrailerFilePath();
+  if (!filePath) {
+    return res.status(404).send("Trailer video not found");
+  }
+  res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("Cache-Control", "public, max-age=3600");
+  return res.sendFile(filePath);
+});
+
+// API: Instant direct download of the 1:30 MP4 trailer into Downloads / Files / Gallery
+app.get("/api/trailer/download", (_req, res) => {
+  const filePath = resolveTrailerFilePath();
+  if (!filePath) {
+    return res.status(404).json({ error: "Trailer video not found" });
+  }
+  res.setHeader("Content-Type", "video/mp4");
+  res.setHeader("Content-Disposition", 'attachment; filename="PidgeX-Trailer-1m30s.mp4"');
+  res.setHeader("Cache-Control", "no-store");
+  return res.sendFile(filePath);
+});
+
 // API: Get VAPID public key for browser ServiceWorker registration
 app.get("/api/push/vapid-public-key", (_req, res) => {
   res.json({ publicKey: vapidKeys.publicKey });

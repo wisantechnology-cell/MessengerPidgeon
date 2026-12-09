@@ -212,7 +212,10 @@ export const NewGroupModal: React.FC<NewGroupModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Cerrar"
+            data-trailer-id="modal-close-btn"
             className="w-8 h-8 rounded-full bg-[#262a33] text-[#8d90a0] hover:text-white flex items-center justify-center cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />

@@ -494,63 +494,11 @@ export default function App() {
   const [isTutorialOpen, setIsTutorialOpen] = useState<boolean>(false);
   const [isTourOpen, setIsTourOpen] = useState<boolean>(false);
   const [isTrailerOpen, setIsTrailerOpen] = useState<boolean>(false);
-  const trailerRestoreRef = useRef<{
-    activeTab: NavTab;
-    activeChatId: string | null;
-    nightMode: boolean;
-    isClassicMode: boolean;
-  } | null>(null);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
 
   const handleOpenTrailer = useCallback(() => {
-    trailerRestoreRef.current = {
-      activeTab,
-      activeChatId,
-      nightMode: Boolean(userRef.current?.nightMode),
-      isClassicMode,
-    };
-    if (isClassicMode) {
-      setIsClassicMode(false);
-    }
     setIsTrailerOpen(true);
-  }, [activeTab, activeChatId, isClassicMode]);
-
-  const handleResetAppForTrailer = useCallback(() => {
-    setIsNewChatModalOpen(false);
-    setIsNewGroupModalOpen(false);
-    setIsAddFriendModalOpen(false);
-    setIsTimeCapsuleModalOpen(false);
-    setIsInstallModalOpen(false);
-    setSelectedContactForProfile(null);
-    setActiveChatId(null);
-    setActiveTab('chats');
-    setUser((prev) => (prev.nightMode ? { ...prev, nightMode: false } : prev));
   }, []);
-
-  const handleCloseTransientModalsForTrailer = useCallback(() => {
-    setIsNewChatModalOpen(false);
-    setIsNewGroupModalOpen(false);
-    setIsAddFriendModalOpen(false);
-    setIsTimeCapsuleModalOpen(false);
-    setIsInstallModalOpen(false);
-    setSelectedContactForProfile(null);
-  }, []);
-
-  const handleRestoreAfterTrailer = useCallback(() => {
-    handleCloseTransientModalsForTrailer();
-    const saved = trailerRestoreRef.current;
-    if (saved) {
-      setActiveTab(saved.activeTab);
-      setActiveChatId(saved.activeChatId);
-      setIsClassicMode(saved.isClassicMode);
-      setUser((prev) =>
-        Boolean(prev.nightMode) !== saved.nightMode
-          ? { ...prev, nightMode: saved.nightMode }
-          : prev
-      );
-      trailerRestoreRef.current = null;
-    }
-  }, [handleCloseTransientModalsForTrailer]);
   const [isAppLoading, setIsAppLoading] = useState<boolean>(true);
   const [isAccountRegistered, setIsAccountRegistered] = useState<boolean>(() => {
     try {
@@ -5189,7 +5137,7 @@ export default function App() {
       )}
 
       {/* Main App Content Container */}
-      {!isAccountRegistered && !isTrailerOpen ? (
+      {!isAccountRegistered ? (
         <AccountOnboardingView
           onCompleteCreate={handleCompleteCreateAccount}
           onCompleteExisting={handleCompleteExistingAccount}
@@ -5667,14 +5615,11 @@ export default function App() {
       </div>
       )}
 
-      {/* 1:30 Real-App Autopilot Trailer & Real-DOM Video Recorder */}
+      {/* 1:30 Real PidgeX Trailer Player & Instant MP4 Download */}
       <AppTrailerModal
         isOpen={isTrailerOpen}
         onClose={() => setIsTrailerOpen(false)}
         isNightMode={isNightMode}
-        onResetAppForTrailer={handleResetAppForTrailer}
-        onCloseTransientModals={handleCloseTransientModalsForTrailer}
-        onRestoreAfterTrailer={handleRestoreAfterTrailer}
       />
     </div>
   );
